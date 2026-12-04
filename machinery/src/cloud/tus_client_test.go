@@ -889,6 +889,40 @@ func TestUploadVaultResumable_FinalizeRetry(t *testing.T) {
 	}
 }
 
+// When finalization keeps failing the agent gives up, but it must still
+// terminate the completed upload: the vault keeps the full object in temporary
+// storage (tus-uploads/) until it is finalized or terminated.
+func TestUploadVaultResumable_FinalizeGiveUpTerminatesUpload(t *testing.T) {
+	srv := newFakeTus()
+	srv.failFinalize = 2
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	fileName := "1564859471_6-474162_oprit_577-283-727-375_1153_27.mp4"
+	payload := bytes.Repeat([]byte("y"), 2048)
+	withRecording(t, fileName, payload)
+
+	uploaded, responded, supported, _, err := uploadVaultResumable(testVault(ts.URL), "pk", "dev", fileName, "test", "primary")
+	if err == nil || uploaded {
+		t.Fatalf("expected the upload to give up after two failed finalizes, got uploaded=%v err=%v", uploaded, err)
+	}
+	if !responded || !supported {
+		t.Fatalf("expected responded and supported, got responded=%v supported=%v", responded, supported)
+	}
+	if got := srv.createCount(); got != 2 {
+		t.Fatalf("expected 2 create requests, got %d", got)
+	}
+	if got := len(srv.requestsForMethod(http.MethodDelete)); got != 2 {
+		t.Fatalf("expected both completed uploads to be terminated, got %d DELETE requests", got)
+	}
+	if got := srv.totalBytes(); got != 0 {
+		t.Fatalf("expected no uploads left on the server, %d bytes remain", got)
+	}
+	if _, statErr := os.Stat(tusSidecarPath(fileName, "primary")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected the resume sidecar to be removed, stat err=%v", statErr)
+	}
+}
+
 func TestUploadVaultResumable_ResumeFromSidecar(t *testing.T) {
 	srv := newFakeTus()
 	ts := httptest.NewServer(srv)
