@@ -551,7 +551,7 @@ To decrypt recordings on disk, run the Kerberos Agent binary with the `decrypt` 
     ./main -action decrypt ./data/recordings YOUR_SYMMETRIC_KEY
     ./main -action decrypt ./data/recordings/2026/01/02/1767355200123-device-key.mp4 YOUR_SYMMETRIC_KEY
 
-Each decrypted recording is written to a `decrypted/` folder next to the original one. The action stops at the first recording it cannot decrypt, such as one made before encryption was enabled, so decrypt the recordings in such a folder one by one. In the Docker image the binary is `/home/agent/main`, so for a running container use:
+Each decrypted recording is written to a `decrypted/` folder next to the original one. These are unencrypted copies, so move them off the device and delete the `decrypted/` folders when you are done. The action stops at the first recording it cannot decrypt, such as one made before encryption was enabled, so decrypt the recordings in such a folder one by one. In the Docker image the binary is `/home/agent/main`, so for a running container use:
 
     docker exec mycamera ./main -action decrypt ./data/recordings YOUR_SYMMETRIC_KEY
 
