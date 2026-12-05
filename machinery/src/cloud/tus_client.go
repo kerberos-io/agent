@@ -228,12 +228,16 @@ func runTusUpload(baseURL, metadata, fileName, label, slot string, setHeaders tu
 		// (3) All bytes are present but the upload was not finalized (e.g. the
 		// completion hook failed). A completed tus upload cannot be re-finalized
 		// with another PATCH, so delete it and re-upload to force a clean finalize.
+		// The server keeps the complete object in temporary storage (the vault's
+		// tus-uploads/ prefix) until it is finalized or terminated, so always
+		// terminate before moving on: also when giving up, otherwise a full copy
+		// of the recording stays behind in the customer's storage.
 		if offset >= size {
+			tusTerminate(client, uploadURL, setHeaders)
+			removeTusResumeState(sidecar)
 			if restartedAfterComplete {
 				return false, true, true, "resumable finalize did not complete", errors.New(label + ": resumable finalize did not complete")
 			}
-			tusTerminate(client, uploadURL, setHeaders)
-			removeTusResumeState(sidecar)
 			uploadURL = ""
 			restartedAfterComplete = true
 			continue
