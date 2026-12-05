@@ -163,7 +163,7 @@ func HandleONVIFActions(configuration *models.Configuration, communication *mode
 						// Log functions
 						log.Debug("onvif.HandleONVIFActions(): functions: " + strings.Join(functions, ", "))
 
-						err = MoveToPosition(device, configurations, token, x, y, z)
+						err = MoveToPosition(device, configurations, token, x, y, z, cameraConfiguration.ONVIFPTZSpeed)
 						if err != nil {
 							log.Error("onvif.HandleONVIFActions() - MoveToPosition: " + err.Error())
 						} else {
@@ -174,7 +174,7 @@ func HandleONVIFActions(configuration *models.Configuration, communication *mode
 
 						// Execute the preset
 						preset := ptzAction.Preset
-						err := GoToPresetFromDevice(device, cameraConfiguration.ONVIFChannel, preset)
+						err := GoToPresetFromDevice(device, cameraConfiguration.ONVIFChannel, preset, cameraConfiguration.ONVIFPTZSpeed)
 						if err != nil {
 							log.Debug("onvif.HandleONVIFActions() - GotoPreset: " + err.Error())
 						} else {
@@ -188,7 +188,7 @@ func HandleONVIFActions(configuration *models.Configuration, communication *mode
 							if ptzAction.Center == 1 {
 
 								// We will move the camera to zero position.
-								err := AbsolutePanTiltMove(device, configurations, token, 0, 0, 0)
+								err := AbsolutePanTiltMove(device, configurations, token, 0, 0, 0, cameraConfiguration.ONVIFPTZSpeed)
 								if err != nil {
 									log.Debug("onvif.HandleONVIFActions() - AbsolutePanTitleMove: " + err.Error())
 								} else {
@@ -433,6 +433,18 @@ func GetPosition(device *onvif.Device, token xsdonvif.ReferenceToken) (xsdonvif.
 	return position, err
 }
 
+// errONVIFRejected marks errors from handleONVIFResponse where the camera
+// answered with a non-2xx status (typically a SOAP fault), as opposed to a
+// transport error. Test for it with errors.Is.
+var errONVIFRejected = errors.New("ONVIF operation was rejected")
+
+// onvifRejectedError keeps the original error message (e.g. the library's
+// "Server error: 500: ...") while matching errONVIFRejected.
+type onvifRejectedError struct{ err error }
+
+func (e onvifRejectedError) Error() string   { return e.err.Error() }
+func (e onvifRejectedError) Unwrap() []error { return []error{e.err, errONVIFRejected} }
+
 func handleONVIFResponse(operation string, response *http.Response, requestErr error) error {
 	fields := log.Fields{
 		"component": "onvif",
@@ -449,8 +461,12 @@ func handleONVIFResponse(operation string, response *http.Response, requestErr e
 	if response == nil && err == nil {
 		err = errors.New("ONVIF operation returned no response")
 	}
-	if err == nil && (response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices) {
-		err = errors.New("ONVIF operation was rejected")
+	if response != nil && (response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices) {
+		if err == nil {
+			err = errONVIFRejected
+		} else {
+			err = onvifRejectedError{err: err}
+		}
 	}
 	if err != nil {
 		fields["event"] = "operation_failed"
@@ -463,31 +479,86 @@ func handleONVIFResponse(operation string, response *http.Response, requestErr e
 	return nil
 }
 
-func AbsolutePanTiltMove(device *onvif.Device, configuration ptz.GetConfigurationsResponse, token xsdonvif.ReferenceToken, pan float64, tilt float64, zoom float64) error {
+// AbsolutePanTiltMove sends a single ONVIF AbsoluteMove with the given PTZ
+// speed (see models.NormalizePTZSpeed), without verifying the result.
+func AbsolutePanTiltMove(device *onvif.Device, configuration ptz.GetConfigurationsResponse, token xsdonvif.ReferenceToken, pan float64, tilt float64, zoom float64, speed float64) error {
 	if len(configuration.PTZConfiguration) == 0 {
 		return errors.New("camera returned no PTZ configuration")
 	}
-	ptzConfiguration := configuration.PTZConfiguration[0]
+	speed = models.NormalizePTZSpeed(speed)
+	logPTZMoveSpeed("absolute_move", speed)
+	return absolutePanTiltMove(device, configuration.PTZConfiguration[0], token, ptzTarget{Pan: pan, Tilt: tilt, Zoom: zoom}, speed)
+}
 
-	absolutePantiltVector := xsdonvif.Vector2D{
-		X:     pan,
-		Y:     tilt,
-		Space: ptzConfiguration.DefaultAbsolutePantTiltPositionSpace,
-	}
+func absolutePanTiltMove(device *onvif.Device, configuration xsdonvif.PTZConfiguration, token xsdonvif.ReferenceToken, target ptzTarget, speed float64) error {
+	request := absoluteMoveRequest(configuration, token, target, speed)
+	return callWithPTZSpeedFallback("absolute_move", func(withSpeed bool) error {
+		attempt := request
+		if !withSpeed {
+			attempt.Speed = nil
+		}
+		resp, err := device.CallMethod(attempt)
+		return handleONVIFResponse("absolute_move", resp, err)
+	})
+}
 
-	absoluteZoomVector := xsdonvif.Vector1D{
-		X:     zoom,
-		Space: ptzConfiguration.DefaultAbsoluteZoomPositionSpace,
-	}
-
-	resp, err := device.CallMethod(ptz.AbsoluteMove{
+// absoluteMoveRequest builds the AbsoluteMove request. The position uses the
+// configuration's default absolute spaces; the speed carries no space, so the
+// camera applies its default speed space (the generic 0-1 speed space on
+// practically every camera).
+func absoluteMoveRequest(configuration xsdonvif.PTZConfiguration, token xsdonvif.ReferenceToken, target ptzTarget, speed float64) ptz.AbsoluteMove {
+	return ptz.AbsoluteMove{
 		ProfileToken: token,
 		Position: xsdonvif.PTZVector{
-			PanTilt: &absolutePantiltVector,
-			Zoom:    &absoluteZoomVector,
+			PanTilt: &xsdonvif.Vector2D{
+				X:     target.Pan,
+				Y:     target.Tilt,
+				Space: configuration.DefaultAbsolutePantTiltPositionSpace,
+			},
+			Zoom: &xsdonvif.Vector1D{
+				X:     target.Zoom,
+				Space: configuration.DefaultAbsoluteZoomPositionSpace,
+			},
 		},
-	})
-	return handleONVIFResponse("absolute_move", resp, err)
+		Speed: ptzSpeed(speed),
+	}
+}
+
+// ptzSpeed returns an ONVIF PTZSpeed with the same speed on pan, tilt and zoom.
+// Space is left out on purpose: an omitted space means the camera's default
+// speed space. DefaultPTZSpeed from the PTZ configuration cannot be reused
+// because the ONVIF library decodes it into an empty interface.
+func ptzSpeed(speed float64) ptz.Speed {
+	return ptz.Speed{
+		PanTilt: &xsdonvif.Vector2D{X: speed, Y: speed},
+		Zoom:    &xsdonvif.Vector1D{X: speed},
+	}
+}
+
+// callWithPTZSpeedFallback calls send with the speed and, when the camera
+// rejects that request (SOAP fault / non-2xx), once more without it, so a
+// camera that does not accept a Speed element keeps moving at its own default
+// speed instead of failing. Transport errors are not retried.
+func callWithPTZSpeedFallback(operation string, send func(withSpeed bool) error) error {
+	err := send(true)
+	if err == nil || !errors.Is(err, errONVIFRejected) {
+		return err
+	}
+	log.WithError(err).WithFields(log.Fields{
+		"component": "onvif",
+		"operation": operation,
+		"event":     "ptz_speed_rejected",
+	}).Debug("Camera rejected the PTZ request with a speed; retrying without speed")
+	return send(false)
+}
+
+func logPTZMoveSpeed(operation string, speed float64) {
+	log.WithFields(log.Fields{
+		"component": "onvif",
+		"operation": operation,
+		"event":     "ptz_move_speed",
+		"speed":     speed,
+	}).Debug("PTZ move speed")
 }
 
 type ptzMoveClient interface {
@@ -540,14 +611,27 @@ var defaultPTZMoveOptions = ptzMoveOptions{
 	ProgressEpsilon:   0.001,
 	VelocityGain:      1.5,
 	MinVelocity:       0.08,
-	MaxVelocity:       0.7,
+	MaxVelocity:       models.DefaultPTZSpeed,
 	VelocityChange:    0.05,
+}
+
+// ptzMoveOptionsForSpeed returns the move options for a configured PTZ speed:
+// the continuous fallback never moves faster than that speed (MinVelocity is
+// lowered with it when the speed is below the minimum).
+func ptzMoveOptionsForSpeed(speed float64) ptzMoveOptions {
+	options := defaultPTZMoveOptions
+	options.MaxVelocity = models.NormalizePTZSpeed(speed)
+	if options.MinVelocity > options.MaxVelocity {
+		options.MinVelocity = options.MaxVelocity
+	}
+	return options
 }
 
 type devicePTZMoveClient struct {
 	device        *onvif.Device
 	configuration xsdonvif.PTZConfiguration
 	token         xsdonvif.ReferenceToken
+	speed         float64
 }
 
 func (client *devicePTZMoveClient) GetPosition() (xsdonvif.PTZVector, error) {
@@ -555,10 +639,7 @@ func (client *devicePTZMoveClient) GetPosition() (xsdonvif.PTZVector, error) {
 }
 
 func (client *devicePTZMoveClient) AbsoluteMove(target ptzTarget) error {
-	configuration := ptz.GetConfigurationsResponse{
-		PTZConfiguration: []xsdonvif.PTZConfiguration{client.configuration},
-	}
-	return AbsolutePanTiltMove(client.device, configuration, client.token, target.Pan, target.Tilt, target.Zoom)
+	return absolutePanTiltMove(client.device, client.configuration, client.token, target, client.speed)
 }
 
 func (client *devicePTZMoveClient) ContinuousMove(velocity ptzVelocity) error {
@@ -590,15 +671,20 @@ func (client *devicePTZMoveClient) Stop() error {
 	return handleONVIFResponse("move_to_position_stop", resp, err)
 }
 
-func MoveToPosition(device *onvif.Device, configuration ptz.GetConfigurationsResponse, token xsdonvif.ReferenceToken, pan float64, tilt float64, zoom float64) error {
+// MoveToPosition moves to an absolute position at the given PTZ speed (see
+// models.NormalizePTZSpeed) and verifies it, falling back to continuous moves
+// capped at that speed.
+func MoveToPosition(device *onvif.Device, configuration ptz.GetConfigurationsResponse, token xsdonvif.ReferenceToken, pan float64, tilt float64, zoom float64, speed float64) error {
 	if len(configuration.PTZConfiguration) == 0 {
 		return errors.New("camera returned no PTZ configuration")
 	}
 	ptzConfiguration := configuration.PTZConfiguration[0]
+	speed = models.NormalizePTZSpeed(speed)
 	client := &devicePTZMoveClient{
 		device:        device,
 		configuration: ptzConfiguration,
 		token:         token,
+		speed:         speed,
 	}
 	support := ptzMoveSupport{
 		Absolute: ptzConfiguration.DefaultAbsolutePantTiltPositionSpace != nil &&
@@ -606,25 +692,29 @@ func MoveToPosition(device *onvif.Device, configuration ptz.GetConfigurationsRes
 		Continuous: ptzConfiguration.DefaultContinuousPanTiltVelocitySpace != nil &&
 			ptzConfiguration.DefaultContinuousZoomVelocitySpace != nil,
 	}
-	return moveToPosition(client, support, ptzTarget{Pan: pan, Tilt: tilt, Zoom: zoom}, defaultPTZMoveOptions)
+	logPTZMoveSpeed("move_to_position", speed)
+	return moveToPosition(client, support, ptzTarget{Pan: pan, Tilt: tilt, Zoom: zoom}, ptzMoveOptionsForSpeed(speed))
 }
 
 // AbsolutePanTiltMoveFake preserves the continuous-move compatibility path for callers that explicitly request it.
-func AbsolutePanTiltMoveFake(device *onvif.Device, configuration ptz.GetConfigurationsResponse, token xsdonvif.ReferenceToken, pan float64, tilt float64, zoom float64) error {
+func AbsolutePanTiltMoveFake(device *onvif.Device, configuration ptz.GetConfigurationsResponse, token xsdonvif.ReferenceToken, pan float64, tilt float64, zoom float64, speed float64) error {
 	if len(configuration.PTZConfiguration) == 0 {
 		return errors.New("camera returned no PTZ configuration")
 	}
 	ptzConfiguration := configuration.PTZConfiguration[0]
+	speed = models.NormalizePTZSpeed(speed)
 	client := &devicePTZMoveClient{
 		device:        device,
 		configuration: ptzConfiguration,
 		token:         token,
+		speed:         speed,
 	}
 	support := ptzMoveSupport{
 		Continuous: ptzConfiguration.DefaultContinuousPanTiltVelocitySpace != nil &&
 			ptzConfiguration.DefaultContinuousZoomVelocitySpace != nil,
 	}
-	return moveToPosition(client, support, ptzTarget{Pan: pan, Tilt: tilt, Zoom: zoom}, defaultPTZMoveOptions)
+	logPTZMoveSpeed("move_to_position", speed)
+	return moveToPosition(client, support, ptzTarget{Pan: pan, Tilt: tilt, Zoom: zoom}, ptzMoveOptionsForSpeed(speed))
 }
 
 func moveToPosition(client ptzMoveClient, support ptzMoveSupport, target ptzTarget, options ptzMoveOptions) error {
@@ -933,43 +1023,40 @@ func GetPresetsFromDevice(device *onvif.Device, channel int) ([]models.OnvifActi
 	return presets, err
 }
 
-func GoToPresetFromDevice(device *onvif.Device, channel int, presetName string) error {
-	var goToPresetResponse ptz.GotoPresetResponse
-
+// GoToPresetFromDevice moves the camera to a preset at the given PTZ speed (see
+// models.NormalizePTZSpeed).
+func GoToPresetFromDevice(device *onvif.Device, channel int, presetName string, speed float64) error {
 	// Get the profile token of the requested channel
 	token, err := GetTokenFromChannel(device, channel)
-	if err == nil {
-		preset := xsdonvif.ReferenceToken(presetName)
-		resp, err := device.CallMethod(ptz.GotoPreset{
-			ProfileToken: &token,
-			PresetToken:  &preset,
-		})
-		var b []byte
-		if resp != nil {
-			b, err = io.ReadAll(resp.Body)
-			resp.Body.Close() // Ensure the response body is closed
-		}
-		if err == nil {
-			stringBody := string(b)
-			decodedXML, et, err := getXMLNode(stringBody, "GotoPresetResponses")
-			if err != nil {
-				log.Error("onvif.main.GoToPresetFromDevice(): " + err.Error())
-				return err
-			} else {
-				if err := decodedXML.DecodeElement(&goToPresetResponse, et); err != nil {
-					log.Error("onvif.main.GoToPresetFromDevice(): " + err.Error())
-					return err
-				}
-				return err
-			}
-		} else {
-			log.Error("onvif.main.GoToPresetFromDevice(): " + err.Error())
-		}
-	} else {
+	if err != nil {
 		log.Error("onvif.main.GoToPresetFromDevice(): " + err.Error())
+		return err
 	}
 
+	speed = models.NormalizePTZSpeed(speed)
+	logPTZMoveSpeed("goto_preset", speed)
+	request := gotoPresetRequest(token, xsdonvif.ReferenceToken(presetName), speed)
+	err = callWithPTZSpeedFallback("goto_preset", func(withSpeed bool) error {
+		attempt := request
+		if !withSpeed {
+			attempt.Speed = nil
+		}
+		resp, err := device.CallMethod(attempt)
+		return handleONVIFResponse("goto_preset", resp, err)
+	})
+	if err != nil {
+		log.Error("onvif.main.GoToPresetFromDevice(): " + err.Error())
+	}
 	return err
+}
+
+func gotoPresetRequest(token xsdonvif.ReferenceToken, preset xsdonvif.ReferenceToken, speed float64) ptz.GotoPreset {
+	var presetSpeed xsdonvif.PTZSpeed = ptzSpeed(speed)
+	return ptz.GotoPreset{
+		ProfileToken: &token,
+		PresetToken:  &preset,
+		Speed:        &presetSpeed,
+	}
 }
 
 func GetPTZFunctionsFromDevice(configurations ptz.GetConfigurationsResponse) ([]string, bool, bool) {

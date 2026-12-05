@@ -169,6 +169,38 @@ func TestOverrideWithEnvironmentVariablesLayersS3Compatible(t *testing.T) {
 	}
 }
 
+func TestApplyAgentEnvVarsONVIFPTZSpeed(t *testing.T) {
+	tests := []struct {
+		value string
+		want  float64
+	}{
+		{value: "0.4", want: 0.4},
+		{value: " 0.25 ", want: 0.25},
+		{value: "1", want: 1},
+		{value: "2.5", want: 1},
+		{value: "0", want: 1},
+		{value: "-1", want: 1},
+		{value: "NaN", want: 1},
+		{value: "fast", want: 0.8}, // unparsable: keeps the configured value
+	}
+	for _, prefix := range []string{"", "GLOBAL_"} {
+		for _, test := range tests {
+			t.Run(prefix+test.value, func(t *testing.T) {
+				t.Setenv(prefix+"AGENT_CAPTURE_IPCAMERA_ONVIF_PTZ_SPEED", test.value)
+				configuration := &models.Configuration{}
+				initConfigPointers(&configuration.Config)
+				configuration.Config.Capture.IPCamera.ONVIFPTZSpeed = 0.8
+
+				applyAgentEnvVars(configuration, prefix, false)
+
+				if got := configuration.Config.Capture.IPCamera.ONVIFPTZSpeed; got != test.want {
+					t.Fatalf("ONVIFPTZSpeed = %v, want %v", got, test.want)
+				}
+			})
+		}
+	}
+}
+
 func intPointer(value int) *int {
 	return &value
 }

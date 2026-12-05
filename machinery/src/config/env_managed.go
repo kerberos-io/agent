@@ -31,6 +31,7 @@ var envConfigFields = map[string]string{
 	"AGENT_CAPTURE_IPCAMERA_ONVIF_USERNAME":        "Capture.IPCamera.ONVIFUsername",
 	"AGENT_CAPTURE_IPCAMERA_ONVIF_PASSWORD":        "Capture.IPCamera.ONVIFPassword",
 	"AGENT_CAPTURE_IPCAMERA_ONVIF_CHANNEL":         "Capture.IPCamera.ONVIFChannel",
+	"AGENT_CAPTURE_IPCAMERA_ONVIF_PTZ_SPEED":       "Capture.IPCamera.ONVIFPTZSpeed",
 	"AGENT_CAPTURE_RECORDING":                      "Capture.Recording",
 	"AGENT_CAPTURE_CONTINUOUS":                     "Capture.Continuous",
 	"AGENT_CAPTURE_LIVEVIEW":                       "Capture.Liveview",

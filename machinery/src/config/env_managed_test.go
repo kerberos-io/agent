@@ -47,12 +47,13 @@ func TestEnvConfigFieldsResolveToJSONPaths(t *testing.T) {
 		}
 	}
 	want := map[string]string{
-		"AGENT_CAPTURE_IPCAMERA_RTSP":       "capture.ipcamera.rtsp",
-		"AGENT_CAPTURE_PIXEL_CHANGE":        "capture.pixelChangeThreshold",
-		"AGENT_REGION_POLYGON":              "region.polygon",
-		"AGENT_KERBEROSVAULT_SECONDARY_URI": "kstorage_secondary.uri",
-		"AGENT_NAME":                        "friendly_name",
-		"AGENT_HUB_REGION":                  "s3.region",
+		"AGENT_CAPTURE_IPCAMERA_RTSP":            "capture.ipcamera.rtsp",
+		"AGENT_CAPTURE_PIXEL_CHANGE":             "capture.pixelChangeThreshold",
+		"AGENT_REGION_POLYGON":                   "region.polygon",
+		"AGENT_KERBEROSVAULT_SECONDARY_URI":      "kstorage_secondary.uri",
+		"AGENT_NAME":                             "friendly_name",
+		"AGENT_HUB_REGION":                       "s3.region",
+		"AGENT_CAPTURE_IPCAMERA_ONVIF_PTZ_SPEED": "capture.ipcamera.onvif_ptz_speed",
 	}
 	for key, path := range want {
 		got, _ := configJSONPath(envConfigFields[key])

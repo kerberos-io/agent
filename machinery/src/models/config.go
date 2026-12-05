@@ -122,6 +122,12 @@ type IPCamera struct {
 	SubVPSNALUs [][]byte `json:"sub_vps_nalus,omitempty" bson:"sub_vps_nalus,omitempty"`
 	SampleRate  int      `json:"sample_rate,omitempty" bson:"sample_rate,omitempty"`
 	Channels    int      `json:"channels,omitempty" bson:"channels,omitempty"`
+
+	// ONVIFPTZSpeed is the speed (0-1, generic ONVIF speed space) sent with
+	// absolute PTZ moves and presets, and the velocity cap of the
+	// continuous-move fallback. 0 or an invalid value means full speed (1);
+	// read it through NormalizePTZSpeed.
+	ONVIFPTZSpeed float64 `json:"onvif_ptz_speed,omitempty" bson:"onvif_ptz_speed,omitempty"`
 }
 
 // USBCamera configuration, such as the device path (/dev/video*)
