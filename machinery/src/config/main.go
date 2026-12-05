@@ -435,6 +435,14 @@ func applyAgentEnvVars(configuration *models.Configuration, prefix string, apply
 			case "AGENT_CAPTURE_IPCAMERA_ONVIF_CHANNEL":
 				configuration.Config.Capture.IPCamera.ONVIFChannel, _ = strconv.Atoi(value)
 				break
+			case "AGENT_CAPTURE_IPCAMERA_ONVIF_PTZ_SPEED":
+				// Speed (0-1) of absolute PTZ moves and presets; anything
+				// outside (0, 1] falls back to full speed.
+				speed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+				if err == nil {
+					configuration.Config.Capture.IPCamera.ONVIFPTZSpeed = models.NormalizePTZSpeed(speed)
+				}
+				break
 
 			/* Recording mode */
 			case "AGENT_CAPTURE_RECORDING":
