@@ -210,12 +210,10 @@ describe('Settings persistence', () => {
       label: 'MinIO (S3 compatible)',
       value: 'minio',
     });
-    const inputs = findElements(
-      settings.render(),
-      (element) =>
-        typeof element.props.label === 'string' &&
-        element.props.label.startsWith('settings.persistence.minio_')
-    );
+    const isMinIOInput = (element) =>
+      typeof element.props.label === 'string' &&
+      element.props.label.startsWith('settings.persistence.minio_');
+    const inputs = findElements(settings.render(), isMinIOInput);
     expect(inputs.map((input) => input.props.label)).toEqual([
       'settings.persistence.minio_endpoint',
       'settings.persistence.minio_region',
