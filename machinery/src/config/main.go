@@ -161,11 +161,11 @@ func OpenConfig(configDirectory string, configuration *models.Configuration) {
 		conjungo.Merge(&s3, configuration.CustomConfig.S3, opts)
 		configuration.Config.S3 = &s3
 
-		// Merge MinIO settings
-		var minio models.MinIO
-		conjungo.Merge(&minio, configuration.GlobalConfig.MinIO, opts)
-		conjungo.Merge(&minio, configuration.CustomConfig.MinIO, opts)
-		configuration.Config.MinIO = &minio
+		// Merge S3-compatible storage settings
+		var s3Compatible models.S3Compat
+		conjungo.Merge(&s3Compatible, configuration.GlobalConfig.S3Compatible, opts)
+		conjungo.Merge(&s3Compatible, configuration.CustomConfig.S3Compatible, opts)
+		configuration.Config.S3Compatible = &s3Compatible
 
 		// Merge Encryption settings
 		var encryption models.Encryption
@@ -309,8 +309,8 @@ func initConfigPointers(config *models.Config) {
 	if config.Dropbox == nil {
 		config.Dropbox = &models.Dropbox{}
 	}
-	if config.MinIO == nil {
-		config.MinIO = &models.MinIO{}
+	if config.S3Compatible == nil {
+		config.S3Compatible = &models.S3Compat{}
 	}
 	if config.Region == nil {
 		config.Region = &models.Region{}
@@ -370,8 +370,8 @@ func applyAgentEnvVars(configuration *models.Configuration, prefix string, apply
 	if configuration.Config.KStorageSecondary == nil {
 		configuration.Config.KStorageSecondary = &models.KStorage{}
 	}
-	if configuration.Config.MinIO == nil {
-		configuration.Config.MinIO = &models.MinIO{}
+	if configuration.Config.S3Compatible == nil {
+		configuration.Config.S3Compatible = &models.S3Compat{}
 	}
 
 	for _, env := range environmentVariables {
@@ -684,24 +684,27 @@ func applyAgentEnvVars(configuration *models.Configuration, prefix string, apply
 				configuration.Config.Dropbox.Directory = value
 				break
 
-			/* When storing in MinIO or another S3-compatible storage */
-			case "AGENT_MINIO_ENDPOINT":
-				configuration.Config.MinIO.Endpoint = value
+			/* When storing in AWS S3 or another S3-compatible storage */
+			case "AGENT_S3COMPATIBLE_ENDPOINT":
+				configuration.Config.S3Compatible.Endpoint = value
 				break
-			case "AGENT_MINIO_REGION":
-				configuration.Config.MinIO.Region = value
+			case "AGENT_S3COMPATIBLE_REGION":
+				configuration.Config.S3Compatible.Region = value
 				break
-			case "AGENT_MINIO_BUCKET":
-				configuration.Config.MinIO.Bucket = value
+			case "AGENT_S3COMPATIBLE_BUCKET":
+				configuration.Config.S3Compatible.Bucket = value
 				break
-			case "AGENT_MINIO_ACCESS_KEY":
-				configuration.Config.MinIO.AccessKey = value
+			case "AGENT_S3COMPATIBLE_ACCESS_KEY":
+				configuration.Config.S3Compatible.AccessKey = value
 				break
-			case "AGENT_MINIO_SECRET_KEY":
-				configuration.Config.MinIO.SecretKey = value
+			case "AGENT_S3COMPATIBLE_SECRET_KEY":
+				configuration.Config.S3Compatible.SecretKey = value
 				break
-			case "AGENT_MINIO_DIRECTORY":
-				configuration.Config.MinIO.Directory = value
+			case "AGENT_S3COMPATIBLE_DIRECTORY":
+				configuration.Config.S3Compatible.Directory = value
+				break
+			case "AGENT_S3COMPATIBLE_ADDRESSING_STYLE":
+				configuration.Config.S3Compatible.AddressingStyle = value
 				break
 
 			/* When encryption is enabled */

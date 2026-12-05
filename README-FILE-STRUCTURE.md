@@ -78,12 +78,12 @@ Integrations must preserve structured recording metadata, including the device
 key (`productid`) and recording timestamp (`event-timestamp`), as well as the full
 object key.
 
-## MinIO and S3-compatible recording layout
+## S3-compatible recording layout
 
-Uploads to MinIO and other S3-compatible storage (`AGENT_CLOUD=minio`) store
-recordings as `<minio.directory>/yyyy/mm/dd/<timestamp>-<deviceKey>.mp4`. Leading
-and trailing slashes of the directory are ignored, and without a directory the
-key starts at the date. Timestamp, device key and the other object metadata are
-taken from the `.metadata` upload checkpoint in the same way as for direct S3
-uploads; the Kerberos Hub specific `publickey` and `uploadtime` metadata are not
-sent.
+Uploads to AWS S3 and other S3-compatible storage (`AGENT_CLOUD=s3compatible`)
+store recordings as `<s3compatible.directory>/yyyy/mm/dd/<timestamp>-<deviceKey>.mp4`.
+Leading and trailing slashes of the directory are ignored, and without a
+directory the key starts at the date. Timestamp, device key and the other
+object metadata are taken from the `.metadata` upload checkpoint in the same
+way as for direct S3 uploads; the Kerberos Hub specific `publickey` and
+`uploadtime` metadata are not sent.

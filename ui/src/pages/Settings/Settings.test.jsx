@@ -173,7 +173,7 @@ describe('Settings liveview lifecycle', () => {
 });
 
 describe('Settings persistence', () => {
-  it('edits the MinIO persistence settings under config.minio', () => {
+  it('edits the S3-compatible storage settings under config.s3compatible', () => {
     const findElements = (node, predicate, found = []) => {
       if (Array.isArray(node)) {
         node.forEach((child) => findElements(child, predicate, found));
@@ -193,8 +193,8 @@ describe('Settings persistence', () => {
           region: {
             polygon: [],
           },
-          cloud: 'minio',
-          minio: { endpoint: 'https://minio.example.com:9000' },
+          cloud: 's3compatible',
+          s3compatible: { endpoint: 'https://s3.example.com:9000' },
         },
       },
       dispatchUpdateConfig: vi.fn(),
@@ -207,24 +207,40 @@ describe('Settings persistence', () => {
     };
 
     expect(settings.storageTypes).toContainEqual({
-      label: 'MinIO (S3 compatible)',
-      value: 'minio',
+      label: 'S3-compatible storage',
+      value: 's3compatible',
     });
-    const isMinIOInput = (element) =>
+    const isS3CompatibleField = (element) =>
       typeof element.props.label === 'string' &&
-      element.props.label.startsWith('settings.persistence.minio_');
-    const inputs = findElements(settings.render(), isMinIOInput);
-    expect(inputs.map((input) => input.props.label)).toEqual([
-      'settings.persistence.minio_endpoint',
-      'settings.persistence.minio_region',
-      'settings.persistence.minio_bucket',
-      'settings.persistence.minio_directory',
-      'settings.persistence.minio_accesskey',
-      'settings.persistence.minio_secretkey',
+      element.props.label.startsWith('settings.persistence.s3compatible_');
+    const fields = findElements(settings.render(), isS3CompatibleField);
+    expect(fields.map((field) => field.props.label)).toEqual([
+      'settings.persistence.s3compatible_endpoint',
+      'settings.persistence.s3compatible_region',
+      'settings.persistence.s3compatible_bucket',
+      'settings.persistence.s3compatible_directory',
+      'settings.persistence.s3compatible_addressingstyle',
+      'settings.persistence.s3compatible_accesskey',
+      'settings.persistence.s3compatible_secretkey',
     ]);
-    expect(inputs[0].props.value).toBe('https://minio.example.com:9000');
+    expect(fields[0].props.value).toBe('https://s3.example.com:9000');
 
-    const fields = [
+    const block = 's3compatible';
+    const addressingStyle = fields[4];
+    expect(addressingStyle.props.items.map((item) => item.value)).toEqual([
+      'auto',
+      'path',
+      'virtual',
+    ]);
+    expect(addressingStyle.props.selected).toEqual(['auto']);
+    addressingStyle.props.onChange(['path']);
+    expect(props.dispatchUpdateConfig).toHaveBeenLastCalledWith(block, {
+      endpoint: 'https://s3.example.com:9000',
+      addressing_style: 'path',
+    });
+
+    const inputs = fields.filter((field) => field !== addressingStyle);
+    const keys = [
       'endpoint',
       'region',
       'bucket',
@@ -234,9 +250,9 @@ describe('Settings persistence', () => {
     ];
     inputs.forEach((input, index) => {
       input.props.onChange({ target: { value: `value-${index}` } });
-      expect(props.dispatchUpdateConfig).toHaveBeenLastCalledWith('minio', {
-        endpoint: 'https://minio.example.com:9000',
-        [fields[index]]: `value-${index}`,
+      expect(props.dispatchUpdateConfig).toHaveBeenLastCalledWith(block, {
+        endpoint: 'https://s3.example.com:9000',
+        [keys[index]]: `value-${index}`,
       });
     });
   });

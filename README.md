@@ -128,7 +128,7 @@ This repository contains everything you'll need to know about our core product, 
 - Encryption at rest using AES-256-CBC.
 - Ability to create fragmented recordings, and streaming through HLS fMP4.
 - [Deploy where you want](#how-to-run-and-deploy-a-kerberos-agent) with the tools you use: `docker`, `docker compose`, `ansible`, `terraform`, `kubernetes`, etc.
-- Cloud storage/persistance: Kerberos Hub, Kerberos Vault and Dropbox. [(WIP: Minio, Storj, Google Drive, FTP etc.)](https://github.com/kerberos-io/agent/issues/95)
+- Cloud storage/persistance: Kerberos Hub, Kerberos Vault, Dropbox and S3-compatible storage. [(WIP: Storj, Google Drive, FTP etc.)](https://github.com/kerberos-io/agent/issues/95)
 - Outputs: trigger an integration (Webhooks, MQTT, Script, etc) when a specific event (motion detection or start recording ) occurs
 - REST API access and documentation through Swagger (trigger recording, update configuration, etc).
 - MIT License
@@ -384,7 +384,7 @@ Notes:
 | `AGENT_TURN_URI`                            | When using WebRTC, you'll need to provide a TURN server.                                        | "turn:turn-fra1.kerberos.io:3478"|
 | `AGENT_TURN_USERNAME`                       | TURN username used for WebRTC.                                                                  | "username1"                    |
 | `AGENT_TURN_PASSWORD`                       | TURN password used for WebRTC.                                                                  | "password1"                    |
-| `AGENT_CLOUD`                               | Store recordings in Kerberos Hub (s3), Kerberos Vault (kstorage), Dropbox (dropbox), or MinIO and other S3-compatible storage (minio). | "s3"                           |
+| `AGENT_CLOUD`                               | Store recordings in Kerberos Hub (s3), Kerberos Vault (kstorage), Dropbox (dropbox), or AWS S3 and other S3-compatible storage (s3compatible). | "s3"                           |
 | `AGENT_HUB_ENCRYPTION`                      | Turning on/off encryption of traffic from your Kerberos Agent to Kerberos Hub.                  | "true"                         |
 | `AGENT_HUB_URI`                             | The Kerberos Hub API, defaults to our Kerberos Hub SAAS.                                        | "https://api.hub.domain.com"   |
 | `AGENT_HUB_KEY`                             | The access key linked to your account in Kerberos Hub.                                          | ""                             |
@@ -406,12 +406,13 @@ Notes:
 | `AGENT_KERBEROSVAULT_SECONDARY_CUSTOM_HEADERS` | JSON object of custom upload headers for the secondary Vault.                                | `{"site_id":"site-1"}`         |
 | `AGENT_DROPBOX_ACCESS_TOKEN`                | The Access Token from your Dropbox app, that is used to leverage the Dropbox SDK.               | ""                             |
 | `AGENT_DROPBOX_DIRECTORY`                   | The directory, in Dropbox, where the recordings will be stored.                                 | ""                             |
-| `AGENT_MINIO_ENDPOINT`                      | URL of the MinIO or S3-compatible API, with scheme and port, e.g. `https://minio.example.com:9000`. | ""                             |
-| `AGENT_MINIO_REGION`                        | Region of the bucket. When empty, the region is looked up from the bucket.                      | ""                             |
-| `AGENT_MINIO_BUCKET`                        | The existing bucket where the recordings will be stored.                                        | ""                             |
-| `AGENT_MINIO_ACCESS_KEY`                    | The access key of the MinIO or S3 account.                                                      | ""                             |
-| `AGENT_MINIO_SECRET_KEY`                    | The secret key of the MinIO or S3 account.                                                      | ""                             |
-| `AGENT_MINIO_DIRECTORY`                     | The directory (key prefix) in the bucket where the recordings will be stored.                   | ""                             |
+| `AGENT_S3COMPATIBLE_ENDPOINT`               | URL of the S3 API, with scheme and, if needed, port, e.g. `https://s3.eu-west-1.amazonaws.com`. | ""                             |
+| `AGENT_S3COMPATIBLE_REGION`                 | Region of the bucket. When empty, the region is looked up from the bucket.                      | ""                             |
+| `AGENT_S3COMPATIBLE_BUCKET`                 | The existing bucket where the recordings will be stored.                                        | ""                             |
+| `AGENT_S3COMPATIBLE_ACCESS_KEY`             | The access key of the storage account.                                                          | ""                             |
+| `AGENT_S3COMPATIBLE_SECRET_KEY`             | The secret key of the storage account.                                                          | ""                             |
+| `AGENT_S3COMPATIBLE_DIRECTORY`              | The directory (key prefix) in the bucket where the recordings will be stored.                   | ""                             |
+| `AGENT_S3COMPATIBLE_ADDRESSING_STYLE`       | How requests address the bucket: "auto" (virtual-hosted-style for AWS S3, path-style otherwise), "path" or "virtual". | "auto"                         |
 | `AGENT_ENCRYPTION`                          | Enable 'true' or disable 'false' end-to-end encryption for MQTT messages.                       | "false"                        |
 | `AGENT_ENCRYPTION_RECORDINGS`               | Enable 'true' or disable 'false' end-to-end encryption for recordings.                          | "false"                        |
 | `AGENT_ENCRYPTION_FINGERPRINT`              | The fingerprint of the keypair (public/private keys), so you know which one to use.             | ""                             |
@@ -547,30 +548,46 @@ proxies may normalise their casing. If Vault redirects an upload to another
 host, the Agent removes the custom headers and Vault credentials before
 following the redirect.
 
-### MinIO and S3-compatible storage
+### S3-compatible storage
 
-Set `AGENT_CLOUD=minio`, or select **MinIO (S3 compatible)** under
+Set `AGENT_CLOUD=s3compatible`, or select **S3-compatible storage** under
 **Settings → Persistence** in the Agent UI, to upload recordings to a bucket on
-[MinIO](https://min.io) or on any other storage with an S3-compatible API, such
-as Ceph, Garage, Wasabi, Backblaze B2 or Cloudflare R2.
+any storage with an S3-compatible API, for example AWS S3, MinIO, Ceph, Garage,
+Wasabi, Backblaze B2 or Cloudflare R2.
 
 ```bash
 docker run -p 80:80 --name mycamera \
-  -e AGENT_CLOUD=minio \
-  -e AGENT_MINIO_ENDPOINT=https://minio.example.com:9000 \
-  -e AGENT_MINIO_BUCKET=recordings \
-  -e AGENT_MINIO_ACCESS_KEY=xxx \
-  -e AGENT_MINIO_SECRET_KEY=xxx \
-  -e AGENT_MINIO_DIRECTORY=front-door \
+  -e AGENT_CLOUD=s3compatible \
+  -e AGENT_S3COMPATIBLE_ENDPOINT=https://s3.eu-west-1.amazonaws.com \
+  -e AGENT_S3COMPATIBLE_BUCKET=recordings \
+  -e AGENT_S3COMPATIBLE_ACCESS_KEY=xxx \
+  -e AGENT_S3COMPATIBLE_SECRET_KEY=xxx \
+  -e AGENT_S3COMPATIBLE_DIRECTORY=front-door \
   -d --restart=always kerberos/agent:latest
 ```
 
-- `AGENT_MINIO_ENDPOINT` is the URL of the S3 API: `http://` or `https://`,
-  the host and the port, without a path or bucket name.
+- `AGENT_S3COMPATIBLE_ENDPOINT` is the URL of the S3 API: `http://` or
+  `https://`, the host and, if needed, the port, without a path or bucket name.
+  For AWS S3 this is the endpoint of the bucket's region, such as
+  `https://s3.eu-west-1.amazonaws.com`. For other providers, use the S3
+  endpoint from their documentation, or the address of a self-hosted server
+  such as `https://storage.example.com:9000`.
+- `AGENT_S3COMPATIBLE_ADDRESSING_STYLE` selects how requests address the
+  bucket. `auto` (the default) sends virtual-hosted-style requests
+  (`https://<bucket>.s3.<region>.amazonaws.com/<key>`) to AWS S3 and
+  path-style requests (`https://<endpoint>/<bucket>/<key>`) to other
+  endpoints, which self-hosted servers accept without a wildcard DNS name. Set
+  `path` to always use path-style requests, or `virtual` for a provider that
+  only accepts virtual-hosted-style requests. `virtual` needs an endpoint with
+  a host name, not an IP address. Set the region as well in that case: without
+  it, the Agent looks the region up with a path-style request.
+- Some newer AWS regions, such as `eu-central-2` or `ap-southeast-3`, are not
+  supported yet: the S3 client library the Agent uses does not know them and
+  sends their requests to `us-east-1`.
 - The bucket must already exist. The access key only needs permission to put
-  objects (`s3:PutObject`) in the bucket. When `AGENT_MINIO_REGION` is empty,
-  the Agent asks the bucket for its region and uses `us-east-1` if that is not
-  allowed.
+  objects (`s3:PutObject`) in the bucket. When `AGENT_S3COMPATIBLE_REGION` is
+  empty, the Agent asks the bucket for its region and uses `us-east-1` if that
+  is not allowed.
 - Recordings are stored as
   `<directory>/yyyy/mm/dd/<timestamp>-<deviceKey>.mp4`, the same layout as the
   other uploaders (see [Recording file structure](README-FILE-STRUCTURE.md)).

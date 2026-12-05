@@ -1051,9 +1051,6 @@ const docTemplate = `{
                 "min_free_space": {
                     "type": "integer"
                 },
-                "minio": {
-                    "$ref": "#/definitions/models.MinIO"
-                },
                 "mqtt_password": {
                     "type": "string"
                 },
@@ -1083,6 +1080,9 @@ const docTemplate = `{
                 },
                 "s3": {
                     "$ref": "#/definitions/models.S3"
+                },
+                "s3compatible": {
+                    "$ref": "#/definitions/models.S3Compat"
                 },
                 "signing": {
                     "$ref": "#/definitions/models.Signing"
@@ -1322,29 +1322,6 @@ const docTemplate = `{
                 }
             }
         },
-        "models.MinIO": {
-            "type": "object",
-            "properties": {
-                "access_key": {
-                    "type": "string"
-                },
-                "bucket": {
-                    "type": "string"
-                },
-                "directory": {
-                    "type": "string"
-                },
-                "endpoint": {
-                    "type": "string"
-                },
-                "region": {
-                    "type": "string"
-                },
-                "secret_key": {
-                    "type": "string"
-                }
-            }
-        },
         "models.OnvifCredentials": {
             "type": "object",
             "properties": {
@@ -1473,6 +1450,33 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.S3Compat": {
+            "type": "object",
+            "properties": {
+                "access_key": {
+                    "type": "string"
+                },
+                "addressing_style": {
+                    "description": "AddressingStyle selects how requests address the bucket: \"auto\"\n(default), \"path\" or \"virtual\".",
+                    "type": "string"
+                },
+                "bucket": {
+                    "type": "string"
+                },
+                "directory": {
+                    "type": "string"
+                },
+                "endpoint": {
+                    "type": "string"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "secret_key": {
                     "type": "string"
                 }
             }

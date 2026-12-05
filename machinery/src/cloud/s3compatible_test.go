@@ -16,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/kerberos-io/agent/machinery/src/models"
+	"github.com/minio/minio-go/v6"
 )
 
 type fakeS3Request struct {
@@ -75,13 +76,13 @@ func s3ErrorBody(code, message string) string {
 	return `<?xml version="1.0" encoding="UTF-8"?><Error><Code>` + code + `</Code><Message>` + message + `</Message><RequestId>1</RequestId></Error>`
 }
 
-func testMinIO(endpoint string) *models.MinIO {
-	return &models.MinIO{
+func testS3Compatible(endpoint string) *models.S3Compat {
+	return &models.S3Compat{
 		Endpoint:  endpoint,
 		Region:    "us-east-1",
 		Bucket:    "recordings",
-		AccessKey: "minio-access",
-		SecretKey: "minio-secret",
+		AccessKey: "s3-access",
+		SecretKey: "s3-secret",
 		Directory: "/site-1/",
 	}
 }
@@ -95,46 +96,46 @@ func withRecordingCheckpoint(t *testing.T, fileName string, metadata models.Reco
 	withQueuedRecordingFPS(t, fileName, string(payload))
 }
 
-func TestMinIOEndpoint(t *testing.T) {
+func TestS3CompatibleEndpoint(t *testing.T) {
 	tests := []struct {
 		endpoint string
 		host     string
 		secure   bool
 		valid    bool
 	}{
-		{"https://minio.example.com:9000", "minio.example.com:9000", true, true},
+		{"https://s3.example.com:9000", "s3.example.com:9000", true, true},
 		{"http://192.168.1.10:9000/", "192.168.1.10:9000", false, true},
 		{" https://s3.eu-central-1.wasabisys.com ", "s3.eu-central-1.wasabisys.com", true, true},
 		{"http://[::1]:9000", "[::1]:9000", false, true},
-		{"minio.example.com:9000", "", false, false},
+		{"s3.example.com:9000", "", false, false},
 		{"192.168.1.10:9000", "", false, false},
-		{"ftp://minio.example.com", "", false, false},
-		{"https://minio.example.com/recordings", "", false, false},
-		{"https://minio.example.com/?versioning", "", false, false},
-		{"https://user:password@minio.example.com", "", false, false},
+		{"ftp://s3.example.com", "", false, false},
+		{"https://s3.example.com/recordings", "", false, false},
+		{"https://s3.example.com/?versioning", "", false, false},
+		{"https://user:password@s3.example.com", "", false, false},
 		{"https://", "", false, false},
 		{"", "", false, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.endpoint, func(t *testing.T) {
-			host, secure, err := minioEndpoint(tt.endpoint)
+			host, secure, err := s3CompatibleEndpoint(tt.endpoint)
 			if !tt.valid {
 				if err == nil {
-					t.Fatalf("minioEndpoint(%q) = %q, %v, want an error", tt.endpoint, host, secure)
+					t.Fatalf("s3CompatibleEndpoint(%q) = %q, %v, want an error", tt.endpoint, host, secure)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("minioEndpoint(%q) error = %v", tt.endpoint, err)
+				t.Fatalf("s3CompatibleEndpoint(%q) error = %v", tt.endpoint, err)
 			}
 			if host != tt.host || secure != tt.secure {
-				t.Fatalf("minioEndpoint(%q) = %q, %v, want %q, %v", tt.endpoint, host, secure, tt.host, tt.secure)
+				t.Fatalf("s3CompatibleEndpoint(%q) = %q, %v, want %q, %v", tt.endpoint, host, secure, tt.host, tt.secure)
 			}
 		})
 	}
 }
 
-func TestMinIORecordingObjectName(t *testing.T) {
+func TestS3CompatibleRecordingObjectName(t *testing.T) {
 	// Just before midnight UTC, so a local-time date would differ in most zones.
 	recorded := time.Date(2026, time.January, 2, 23, 59, 59, 123000000, time.UTC).UnixMilli()
 	file := "2026/01/02/" + strconv.FormatInt(recorded, 10) + "-camera-key.mp4"
@@ -151,41 +152,132 @@ func TestMinIORecordingObjectName(t *testing.T) {
 		{"../../escape", "escape/" + file},
 	}
 	for _, tt := range tests {
-		if got := minioRecordingObjectName(tt.directory, "camera-key", recorded); got != tt.want {
-			t.Errorf("minioRecordingObjectName(%q) = %q, want %q", tt.directory, got, tt.want)
+		if got := s3CompatibleRecordingObjectName(tt.directory, "camera-key", recorded); got != tt.want {
+			t.Errorf("s3CompatibleRecordingObjectName(%q) = %q, want %q", tt.directory, got, tt.want)
 		}
 	}
 }
 
-func TestValidateMinIOSettings(t *testing.T) {
-	valid := *testMinIO("https://minio.example.com")
+func TestValidateS3CompatibleSettings(t *testing.T) {
+	valid := *testS3Compatible("https://s3.example.com")
 	tests := []struct {
 		name     string
-		settings *models.MinIO
+		settings *models.S3Compat
 		want     string
 	}{
 		{"nil", nil, "no settings"},
-		{"endpoint", &models.MinIO{Bucket: "recordings", AccessKey: "a", SecretKey: "s"}, "endpoint is missing"},
-		{"invalid endpoint", &models.MinIO{Endpoint: "minio:9000", Bucket: "recordings", AccessKey: "a", SecretKey: "s"}, "endpoint must be a URL"},
-		{"bucket", &models.MinIO{Endpoint: valid.Endpoint, AccessKey: "a", SecretKey: "s"}, "bucket is missing"},
-		{"invalid bucket", &models.MinIO{Endpoint: valid.Endpoint, Bucket: "recordings/front-door", AccessKey: "a", SecretKey: "s"}, "bucket name is invalid"},
-		{"access key", &models.MinIO{Endpoint: valid.Endpoint, Bucket: "recordings", SecretKey: "s"}, "access key"},
-		{"secret key", &models.MinIO{Endpoint: valid.Endpoint, Bucket: "recordings", AccessKey: "a"}, "secret key"},
+		{"endpoint", &models.S3Compat{Bucket: "recordings", AccessKey: "a", SecretKey: "s"}, "endpoint is missing"},
+		{"invalid endpoint", &models.S3Compat{Endpoint: "s3:9000", Bucket: "recordings", AccessKey: "a", SecretKey: "s"}, "endpoint must be a URL"},
+		{"bucket", &models.S3Compat{Endpoint: valid.Endpoint, AccessKey: "a", SecretKey: "s"}, "bucket is missing"},
+		{"invalid bucket", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "recordings/front-door", AccessKey: "a", SecretKey: "s"}, "bucket name is invalid"},
+		{"access key", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "recordings", SecretKey: "s"}, "access key"},
+		{"secret key", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "recordings", AccessKey: "a"}, "secret key"},
+		{"addressing style", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "recordings", AccessKey: "a", SecretKey: "s", AddressingStyle: "dns"}, "addressing style must be auto, path or virtual"},
+		{"virtual with IPv4", &models.S3Compat{Endpoint: "http://192.168.1.10:9000", Bucket: "recordings", AccessKey: "a", SecretKey: "s", AddressingStyle: "virtual"}, "host name, not an IP address"},
+		{"virtual with IPv6", &models.S3Compat{Endpoint: "http://[::1]:9000", Bucket: "recordings", AccessKey: "a", SecretKey: "s", AddressingStyle: "virtual"}, "host name, not an IP address"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateMinIOSettings(tt.settings)
+			err := validateS3CompatibleSettings(tt.settings)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("validateMinIOSettings() error = %v, want it to mention %q", err, tt.want)
+				t.Fatalf("validateS3CompatibleSettings() error = %v, want it to mention %q", err, tt.want)
 			}
 		})
 	}
-	if err := validateMinIOSettings(&valid); err != nil {
-		t.Fatalf("validateMinIOSettings(valid) error = %v", err)
+	if err := validateS3CompatibleSettings(&valid); err != nil {
+		t.Fatalf("validateS3CompatibleSettings(valid) error = %v", err)
+	}
+	for _, style := range []string{"", "auto", "path", "virtual", " Virtual "} {
+		settings := valid
+		settings.AddressingStyle = style
+		if err := validateS3CompatibleSettings(&settings); err != nil {
+			t.Errorf("validateS3CompatibleSettings(addressing style %q) error = %v", style, err)
+		}
+	}
+	// Path-style requests put the bucket in the path, so an IP address is fine.
+	settings := valid
+	settings.Endpoint = "http://192.168.1.10:9000"
+	settings.AddressingStyle = "path"
+	if err := validateS3CompatibleSettings(&settings); err != nil {
+		t.Fatalf("validateS3CompatibleSettings(path style with IP address) error = %v", err)
 	}
 }
 
-func TestUploadMinIOPutsRecordingWithMetadata(t *testing.T) {
+// requestURLRecorder answers every request with an empty 200 response and
+// records the URL it was sent to, so the addressing of a request can be
+// checked without contacting its host.
+type requestURLRecorder struct {
+	mu   sync.Mutex
+	urls []string
+}
+
+func (r *requestURLRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_, _ = io.Copy(io.Discard, req.Body)
+		_ = req.Body.Close()
+	}
+	r.mu.Lock()
+	r.urls = append(r.urls, req.URL.String())
+	r.mu.Unlock()
+	header := http.Header{}
+	header.Set("ETag", `"0123456789abcdef"`)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader("")),
+		Request:    req,
+	}, nil
+}
+
+func TestS3CompatibleAddressingStyle(t *testing.T) {
+	const object = "site-1/2026/01/02/1767355200123-camera-key.mp4"
+	// minio-go sends requests for AWS S3 to the dual-stack endpoint of the
+	// bucket's region.
+	const aws = "s3.dualstack.eu-west-1.amazonaws.com"
+	tests := []struct {
+		endpoint string
+		style    string
+		want     string
+	}{
+		// AWS S3 gets virtual-hosted-style requests, unless path is set.
+		{"https://s3.eu-west-1.amazonaws.com", "", "https://recordings." + aws + "/" + object},
+		{"https://s3.eu-west-1.amazonaws.com", "auto", "https://recordings." + aws + "/" + object},
+		{"https://s3.eu-west-1.amazonaws.com", "virtual", "https://recordings." + aws + "/" + object},
+		{"https://s3.eu-west-1.amazonaws.com", "path", "https://" + aws + "/recordings/" + object},
+		// Other endpoints get path-style requests, unless virtual is set.
+		{"https://s3.example.com:9000", "", "https://s3.example.com:9000/recordings/" + object},
+		{"https://s3.example.com:9000", "path", "https://s3.example.com:9000/recordings/" + object},
+		{"https://s3.example.com:9000", "virtual", "https://recordings.s3.example.com:9000/" + object},
+		{"http://192.168.1.10:9000", "", "http://192.168.1.10:9000/recordings/" + object},
+	}
+	for _, tt := range tests {
+		style := tt.style
+		if style == "" {
+			style = "unset"
+		}
+		t.Run(tt.endpoint+" "+style, func(t *testing.T) {
+			settings := testS3Compatible(tt.endpoint)
+			settings.Region = "eu-west-1"
+			settings.AddressingStyle = tt.style
+			recorder := &requestURLRecorder{}
+			client, err := newS3CompatibleClient(settings.Endpoint, settings, func(http.RoundTripper) http.RoundTripper {
+				return recorder
+			})
+			if err != nil {
+				t.Fatalf("newS3CompatibleClient() error = %v", err)
+			}
+
+			if _, err := client.PutObject(settings.Bucket, object, bytes.NewReader(TestFile), int64(len(TestFile)), minio.PutObjectOptions{}); err != nil {
+				t.Fatalf("PutObject() error = %v", err)
+			}
+			if len(recorder.urls) != 1 || recorder.urls[0] != tt.want {
+				t.Fatalf("requests = %q, want a single PUT to %q", recorder.urls, tt.want)
+			}
+		})
+	}
+}
+
+func TestUploadS3CompatiblePutsRecordingWithMetadata(t *testing.T) {
 	const fileName = "1767355200123-checkpoint-key.mp4"
 	payload := []byte("recording payload")
 	withRecording(t, fileName, payload)
@@ -203,14 +295,14 @@ func TestUploadMinIOPutsRecordingWithMetadata(t *testing.T) {
 	server, requests := newFakeS3(t, false, http.StatusOK, "")
 
 	configuration := &models.Configuration{Config: models.Config{
-		Key:   "config-key",
-		Name:  "camera",
-		Cloud: "minio",
-		MinIO: testMinIO(server.URL),
+		Key:          "config-key",
+		Name:         "camera",
+		Cloud:        "s3compatible",
+		S3Compatible: testS3Compatible(server.URL),
 	}}
-	uploaded, configured, err := UploadMinIO(configuration, fileName)
+	uploaded, configured, err := UploadS3Compatible(configuration, fileName)
 	if err != nil || !uploaded || !configured {
-		t.Fatalf("UploadMinIO() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
+		t.Fatalf("UploadS3Compatible() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
 	}
 
 	got := requests()
@@ -254,15 +346,15 @@ func TestUploadMinIOPutsRecordingWithMetadata(t *testing.T) {
 		}
 	}
 	authorization := request.header.Get("Authorization")
-	if !strings.Contains(authorization, "Credential=minio-access/") || !strings.Contains(authorization, "/us-east-1/s3/aws4_request") {
-		t.Fatalf("Authorization = %q, want a SigV4 signature for minio-access in us-east-1", authorization)
+	if !strings.Contains(authorization, "Credential=s3-access/") || !strings.Contains(authorization, "/us-east-1/s3/aws4_request") {
+		t.Fatalf("Authorization = %q, want a SigV4 signature for s3-access in us-east-1", authorization)
 	}
-	if strings.Contains(authorization, "minio-secret") {
+	if strings.Contains(authorization, "s3-secret") {
 		t.Fatal("the secret key was sent in the Authorization header")
 	}
 }
 
-func TestUploadMinIOFindsDatedRecordingAndLooksUpRegion(t *testing.T) {
+func TestUploadS3CompatibleFindsDatedRecordingAndLooksUpRegion(t *testing.T) {
 	const fileName = "1767355200123-checkpoint-key.mp4"
 	payload := []byte("dated recording")
 	withRecording(t, "placeholder.mp4", nil)
@@ -280,14 +372,14 @@ func TestUploadMinIOFindsDatedRecordingAndLooksUpRegion(t *testing.T) {
 	})
 	server, requests := newFakeS3(t, false, http.StatusOK, "")
 
-	settings := testMinIO(server.URL)
+	settings := testS3Compatible(server.URL)
 	settings.Region = ""
 	settings.Directory = ""
 	settings.Bucket = " recordings "
-	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "minio", MinIO: settings}}
-	uploaded, configured, err := UploadMinIO(configuration, fileName)
+	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "s3compatible", S3Compatible: settings}}
+	uploaded, configured, err := UploadS3Compatible(configuration, fileName)
 	if err != nil || !uploaded || !configured {
-		t.Fatalf("UploadMinIO() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
+		t.Fatalf("UploadS3Compatible() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
 	}
 
 	got := requests()
@@ -309,7 +401,7 @@ func TestUploadMinIOFindsDatedRecordingAndLooksUpRegion(t *testing.T) {
 	}
 }
 
-func TestUploadMinIOOverTLSWithInsecureSkipVerify(t *testing.T) {
+func TestUploadS3CompatibleOverTLSWithInsecureSkipVerify(t *testing.T) {
 	t.Setenv("AGENT_TLS_INSECURE", "true")
 	const fileName = "1767355200123-checkpoint-key.mp4"
 	payload := []byte("tls recording")
@@ -321,10 +413,10 @@ func TestUploadMinIOOverTLSWithInsecureSkipVerify(t *testing.T) {
 	})
 	server, requests := newFakeS3(t, true, http.StatusOK, "")
 
-	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "minio", MinIO: testMinIO(server.URL)}}
-	uploaded, configured, err := UploadMinIO(configuration, fileName)
+	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "s3compatible", S3Compatible: testS3Compatible(server.URL)}}
+	uploaded, configured, err := UploadS3Compatible(configuration, fileName)
 	if err != nil || !uploaded || !configured {
-		t.Fatalf("UploadMinIO() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
+		t.Fatalf("UploadS3Compatible() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
 	}
 	got := requests()
 	if len(got) != 1 {
@@ -336,7 +428,7 @@ func TestUploadMinIOOverTLSWithInsecureSkipVerify(t *testing.T) {
 	}
 }
 
-func TestUploadMinIOKeepsRecordingQueuedWhenUploadFails(t *testing.T) {
+func TestUploadS3CompatibleKeepsRecordingQueuedWhenUploadFails(t *testing.T) {
 	const fileName = "1767355200123-checkpoint-key.mp4"
 	withRecording(t, fileName, []byte("recording"))
 	withRecordingCheckpoint(t, fileName, models.RecordingUploadMetadata{
@@ -346,55 +438,55 @@ func TestUploadMinIOKeepsRecordingQueuedWhenUploadFails(t *testing.T) {
 	})
 	server, _ := newFakeS3(t, false, http.StatusForbidden, s3ErrorBody("AccessDenied", "Access Denied."))
 
-	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "minio", MinIO: testMinIO(server.URL)}}
-	uploaded, configured, err := UploadMinIO(configuration, fileName)
+	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "s3compatible", S3Compatible: testS3Compatible(server.URL)}}
+	uploaded, configured, err := UploadS3Compatible(configuration, fileName)
 	if uploaded || !configured || err == nil {
-		t.Fatalf("UploadMinIO() = %v, %v, %v, want false, true and an error", uploaded, configured, err)
+		t.Fatalf("UploadS3Compatible() = %v, %v, %v, want false, true and an error", uploaded, configured, err)
 	}
 	if !strings.Contains(err.Error(), "Access Denied") {
 		t.Fatalf("error = %v, want the storage error", err)
 	}
 }
 
-func TestUploadMinIODropsRecordingWithoutSettingsOrFile(t *testing.T) {
+func TestUploadS3CompatibleDropsRecordingWithoutSettingsOrFile(t *testing.T) {
 	const fileName = "1767355200123-checkpoint-key.mp4"
 	server, requests := newFakeS3(t, false, http.StatusOK, "")
 
 	t.Run("not configured", func(t *testing.T) {
 		withRecording(t, fileName, []byte("recording"))
-		settings := testMinIO(server.URL)
+		settings := testS3Compatible(server.URL)
 		settings.Bucket = ""
-		configuration := &models.Configuration{Config: models.Config{Cloud: "minio", MinIO: settings}}
-		uploaded, configured, err := UploadMinIO(configuration, fileName)
+		configuration := &models.Configuration{Config: models.Config{Cloud: "s3compatible", S3Compatible: settings}}
+		uploaded, configured, err := UploadS3Compatible(configuration, fileName)
 		if uploaded || configured || err == nil {
-			t.Fatalf("UploadMinIO() = %v, %v, %v, want false, false and an error", uploaded, configured, err)
+			t.Fatalf("UploadS3Compatible() = %v, %v, %v, want false, false and an error", uploaded, configured, err)
 		}
 	})
 
 	t.Run("no settings", func(t *testing.T) {
 		withRecording(t, fileName, []byte("recording"))
-		configuration := &models.Configuration{Config: models.Config{Cloud: "minio"}}
-		uploaded, configured, err := UploadMinIO(configuration, fileName)
+		configuration := &models.Configuration{Config: models.Config{Cloud: "s3compatible"}}
+		uploaded, configured, err := UploadS3Compatible(configuration, fileName)
 		if uploaded || configured || err == nil {
-			t.Fatalf("UploadMinIO() = %v, %v, %v, want false, false and an error", uploaded, configured, err)
+			t.Fatalf("UploadS3Compatible() = %v, %v, %v, want false, false and an error", uploaded, configured, err)
 		}
 	})
 
 	t.Run("recording removed", func(t *testing.T) {
 		withRecording(t, "other.mp4", []byte("recording"))
-		configuration := &models.Configuration{Config: models.Config{Cloud: "minio", MinIO: testMinIO(server.URL)}}
-		uploaded, configured, err := UploadMinIO(configuration, fileName)
+		configuration := &models.Configuration{Config: models.Config{Cloud: "s3compatible", S3Compatible: testS3Compatible(server.URL)}}
+		uploaded, configured, err := UploadS3Compatible(configuration, fileName)
 		if uploaded || configured || err != nil {
-			t.Fatalf("UploadMinIO() = %v, %v, %v, want false, false, nil", uploaded, configured, err)
+			t.Fatalf("UploadS3Compatible() = %v, %v, %v, want false, false, nil", uploaded, configured, err)
 		}
 	})
 
 	t.Run("empty recording", func(t *testing.T) {
 		withRecording(t, fileName, nil)
-		configuration := &models.Configuration{Config: models.Config{Cloud: "minio", MinIO: testMinIO(server.URL)}}
-		uploaded, configured, err := UploadMinIO(configuration, fileName)
+		configuration := &models.Configuration{Config: models.Config{Cloud: "s3compatible", S3Compatible: testS3Compatible(server.URL)}}
+		uploaded, configured, err := UploadS3Compatible(configuration, fileName)
 		if uploaded || configured || err != nil {
-			t.Fatalf("UploadMinIO() = %v, %v, %v, want false, false, nil", uploaded, configured, err)
+			t.Fatalf("UploadS3Compatible() = %v, %v, %v, want false, false, nil", uploaded, configured, err)
 		}
 	})
 
@@ -403,9 +495,9 @@ func TestUploadMinIODropsRecordingWithoutSettingsOrFile(t *testing.T) {
 	}
 }
 
-func verifyMinIOPersistence(t *testing.T, settings *models.MinIO, savedEndpoint string) *httptest.ResponseRecorder {
+func verifyS3CompatiblePersistence(t *testing.T, settings *models.S3Compat, savedEndpoint string) *httptest.ResponseRecorder {
 	t.Helper()
-	payload, err := json.Marshal(models.Config{Cloud: "minio", Name: "front-door", MinIO: settings})
+	payload, err := json.Marshal(models.Config{Cloud: "s3compatible", Name: "front-door", S3Compatible: settings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,10 +510,10 @@ func verifyMinIOPersistence(t *testing.T, settings *models.MinIO, savedEndpoint 
 	return recorder
 }
 
-func TestVerifyPersistenceMinIOUploadsTestRecording(t *testing.T) {
+func TestVerifyPersistenceS3CompatibleUploadsTestRecording(t *testing.T) {
 	server, requests := newFakeS3(t, false, http.StatusOK, "")
 
-	recorder := verifyMinIOPersistence(t, testMinIO(server.URL), server.URL+"/")
+	recorder := verifyS3CompatiblePersistence(t, testS3Compatible(server.URL), server.URL+"/")
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
@@ -438,14 +530,14 @@ func TestVerifyPersistenceMinIOUploadsTestRecording(t *testing.T) {
 	}
 }
 
-func TestVerifyPersistenceMinIOOverTLS(t *testing.T) {
+func TestVerifyPersistenceS3CompatibleOverTLS(t *testing.T) {
 	server, requests := newFakeS3(t, true, http.StatusOK, "")
 
 	// The test server uses a self-signed certificate. The error is reported
 	// right away instead of being retried until the deadline.
 	t.Setenv("AGENT_TLS_INSECURE", "false")
 	start := time.Now()
-	recorder := verifyMinIOPersistence(t, testMinIO(server.URL), server.URL)
+	recorder := verifyS3CompatiblePersistence(t, testS3Compatible(server.URL), server.URL)
 	body := recorder.Body.String()
 	if recorder.Code != http.StatusBadRequest || !strings.Contains(body, "The connection to the endpoint failed: ") || !strings.Contains(body, "certificate") {
 		t.Fatalf("status = %d, body = %s, want 400 with a certificate error", recorder.Code, recorder.Body.String())
@@ -455,7 +547,7 @@ func TestVerifyPersistenceMinIOOverTLS(t *testing.T) {
 	}
 
 	t.Setenv("AGENT_TLS_INSECURE", "true")
-	recorder = verifyMinIOPersistence(t, testMinIO(server.URL), server.URL)
+	recorder = verifyS3CompatiblePersistence(t, testS3Compatible(server.URL), server.URL)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s, want 200 with AGENT_TLS_INSECURE", recorder.Code, recorder.Body.String())
 	}
@@ -464,20 +556,20 @@ func TestVerifyPersistenceMinIOOverTLS(t *testing.T) {
 	}
 }
 
-func TestVerifyPersistenceMinIORejectsUnsavedEndpoint(t *testing.T) {
+func TestVerifyPersistenceS3CompatibleRejectsUnsavedEndpoint(t *testing.T) {
 	server, requests := newFakeS3(t, false, http.StatusOK, "")
 
 	for name, saved := range map[string]string{
 		"nothing saved":     "",
-		"different address": "https://saved-minio.example.com",
+		"different address": "https://saved-s3.example.com",
 	} {
 		t.Run(name, func(t *testing.T) {
-			recorder := verifyMinIOPersistence(t, testMinIO(server.URL), saved)
+			recorder := verifyS3CompatiblePersistence(t, testS3Compatible(server.URL), saved)
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400", recorder.Code)
 			}
-			if !strings.Contains(recorder.Body.String(), "MinIO URI") {
-				t.Fatalf("body = %s, want it to ask to save the MinIO URI", recorder.Body.String())
+			if !strings.Contains(recorder.Body.String(), "S3-compatible storage URI") {
+				t.Fatalf("body = %s, want it to ask to save the S3-compatible storage URI", recorder.Body.String())
 			}
 		})
 	}
@@ -486,7 +578,7 @@ func TestVerifyPersistenceMinIORejectsUnsavedEndpoint(t *testing.T) {
 	}
 }
 
-func TestVerifyPersistenceMinIORefusesRedirectToAnotherHost(t *testing.T) {
+func TestVerifyPersistenceS3CompatibleRefusesRedirectToAnotherHost(t *testing.T) {
 	// Without a region the first request is the bucket region lookup, with a
 	// region it is the upload itself. Neither may follow a redirect away from
 	// the saved endpoint, because minio-go would sign it for the new host and
@@ -503,9 +595,9 @@ func TestVerifyPersistenceMinIORefusesRedirectToAnotherHost(t *testing.T) {
 			}))
 			t.Cleanup(saved.Close)
 
-			settings := testMinIO(saved.URL)
+			settings := testS3Compatible(saved.URL)
 			settings.Region = region
-			recorder := verifyMinIOPersistence(t, settings, saved.URL)
+			recorder := verifyS3CompatiblePersistence(t, settings, saved.URL)
 
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, body = %s, want 400", recorder.Code, recorder.Body.String())
@@ -520,10 +612,10 @@ func TestVerifyPersistenceMinIORefusesRedirectToAnotherHost(t *testing.T) {
 	}
 }
 
-func TestVerifyPersistenceMinIOAppliesDeadlineToRegionLookup(t *testing.T) {
-	timeout := minioVerifyTimeout
-	minioVerifyTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { minioVerifyTimeout = timeout })
+func TestVerifyPersistenceS3CompatibleAppliesDeadlineToRegionLookup(t *testing.T) {
+	timeout := s3CompatibleVerifyTimeout
+	s3CompatibleVerifyTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { s3CompatibleVerifyTimeout = timeout })
 
 	// The region lookup does not answer until the client gives up, or for
 	// five seconds if it never does.
@@ -539,10 +631,10 @@ func TestVerifyPersistenceMinIOAppliesDeadlineToRegionLookup(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	settings := testMinIO(server.URL)
+	settings := testS3Compatible(server.URL)
 	settings.Region = ""
 	start := time.Now()
-	recorder := verifyMinIOPersistence(t, settings, server.URL)
+	recorder := verifyS3CompatiblePersistence(t, settings, server.URL)
 	elapsed := time.Since(start)
 
 	if recorder.Code != http.StatusBadRequest {
@@ -552,11 +644,11 @@ func TestVerifyPersistenceMinIOAppliesDeadlineToRegionLookup(t *testing.T) {
 		t.Fatalf("body = %s, want it to report the timeout", recorder.Body.String())
 	}
 	if elapsed > 3*time.Second {
-		t.Fatalf("verification took %s, want it to stop at the %s deadline", elapsed, minioVerifyTimeout)
+		t.Fatalf("verification took %s, want it to stop at the %s deadline", elapsed, s3CompatibleVerifyTimeout)
 	}
 }
 
-func TestVerifyPersistenceMinIOReportsErrors(t *testing.T) {
+func TestVerifyPersistenceS3CompatibleReportsErrors(t *testing.T) {
 	tests := []struct {
 		name   string
 		status int
@@ -569,23 +661,23 @@ func TestVerifyPersistenceMinIOReportsErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			server, _ := newFakeS3(t, false, tt.status, s3ErrorBody(tt.code, "rejected"))
-			recorder := verifyMinIOPersistence(t, testMinIO(server.URL), server.URL)
+			recorder := verifyS3CompatiblePersistence(t, testS3Compatible(server.URL), server.URL)
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400", recorder.Code)
 			}
 			if !strings.Contains(recorder.Body.String(), tt.want) {
 				t.Fatalf("body = %s, want it to contain %q", recorder.Body.String(), tt.want)
 			}
-			if strings.Contains(recorder.Body.String(), "minio-secret") {
+			if strings.Contains(recorder.Body.String(), "s3-secret") {
 				t.Fatal("the secret key is in the response")
 			}
 		})
 	}
 
 	t.Run("incomplete settings", func(t *testing.T) {
-		settings := testMinIO("https://minio.example.com")
+		settings := testS3Compatible("https://s3.example.com")
 		settings.SecretKey = ""
-		recorder := verifyMinIOPersistence(t, settings, settings.Endpoint)
+		recorder := verifyS3CompatiblePersistence(t, settings, settings.Endpoint)
 		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "secret key") {
 			t.Fatalf("status = %d, body = %s, want 400 naming the secret key", recorder.Code, recorder.Body.String())
 		}
