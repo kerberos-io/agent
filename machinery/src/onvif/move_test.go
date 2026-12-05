@@ -19,6 +19,7 @@ type fakePTZMoveClient struct {
 	continuousErr        error
 	stopErr              error
 	ignoreAbsolute       bool
+	absoluteKeepsZoom    bool // a native move reaches pan/tilt but not the zoom
 	stalled              bool
 	incompletePosition   bool
 	positionErr          error
@@ -58,7 +59,12 @@ func (client *fakePTZMoveClient) AbsoluteMove(target ptzTarget) error {
 		return client.absoluteErr
 	}
 	if !client.ignoreAbsolute {
+		zoom := client.current.Zoom
 		client.current = target
+		// A pan/tilt-only AbsoluteMove carries no zoom, so the camera keeps it.
+		if target.KeepZoom || client.absoluteKeepsZoom {
+			client.current.Zoom = zoom
+		}
 	}
 	return nil
 }
@@ -260,5 +266,99 @@ func TestGetPTZFunctionsHandlesMissingConfiguration(t *testing.T) {
 	functions, canZoom, canPanTilt := GetPTZFunctionsFromDevice(ptz.GetConfigurationsResponse{})
 	if len(functions) != 0 || canZoom || canPanTilt {
 		t.Fatalf("GetPTZFunctionsFromDevice() = %v, %t, %t; want empty capabilities", functions, canZoom, canPanTilt)
+	}
+}
+
+func TestMoveToPositionKeepZoomVerifiesPanTiltOnly(t *testing.T) {
+	// The camera sits at zoom 0.6; the payload's zoom is ignored (MoveToPosition
+	// zeroes it), so the reported zoom differs from target.Zoom.
+	client := &fakePTZMoveClient{current: ptzTarget{Pan: -0.2, Tilt: 0.1, Zoom: 0.6}}
+	target := ptzTarget{Pan: 0.5, Tilt: -0.25, KeepZoom: true}
+
+	err := moveToPosition(client, ptzMoveSupport{Absolute: true, Continuous: true}, target, testPTZMoveOptions())
+	if err != nil {
+		t.Fatalf("moveToPosition() error = %v", err)
+	}
+	if client.absoluteCalls != 1 || len(client.continuousVelocities) != 0 || client.stopCalls != 0 {
+		t.Fatalf("absolute/continuous/stop calls = %d/%d/%d, want 1/0/0",
+			client.absoluteCalls, len(client.continuousVelocities), client.stopCalls)
+	}
+	if client.current.Zoom != 0.6 {
+		t.Fatalf("zoom = %v, want unchanged 0.6", client.current.Zoom)
+	}
+}
+
+func TestMoveToPositionKeepZoomAcceptsPositionWithoutZoom(t *testing.T) {
+	client := &fakePTZMoveClient{incompletePosition: true}
+	target := ptzTarget{Pan: 0.3, Tilt: 0.2, KeepZoom: true}
+
+	if err := moveToPosition(client, ptzMoveSupport{Absolute: true}, target, testPTZMoveOptions()); err != nil {
+		t.Fatalf("moveToPosition() error = %v", err)
+	}
+}
+
+func TestMoveToPositionKeepZoomFallbackNeverMovesZoom(t *testing.T) {
+	client := &fakePTZMoveClient{
+		current:     ptzTarget{Zoom: 0.6},
+		absoluteErr: errors.New("absolute move rejected"),
+	}
+	target := ptzTarget{Pan: 0.5, Tilt: -0.25, KeepZoom: true}
+	client.target = target
+
+	err := moveToPosition(client, ptzMoveSupport{Absolute: true, Continuous: true}, target, testPTZMoveOptions())
+	if err != nil {
+		t.Fatalf("moveToPosition() error = %v", err)
+	}
+	if len(client.continuousVelocities) == 0 {
+		t.Fatal("continuous fallback was not used")
+	}
+	if first := client.continuousVelocities[0]; first.Pan == 0 || first.Tilt == 0 {
+		t.Fatalf("first fallback velocity = %+v, want pan and tilt moving", first)
+	}
+	for _, velocity := range client.continuousVelocities {
+		if velocity.Zoom != 0 {
+			t.Fatalf("fallback velocity = %+v, want zero zoom velocity", velocity)
+		}
+	}
+	if client.current.Pan != target.Pan || client.current.Tilt != target.Tilt || client.current.Zoom != 0.6 {
+		t.Fatalf("position = %+v, want pan/tilt on target and zoom unchanged 0.6", client.current)
+	}
+}
+
+// When a native move reaches pan/tilt but the camera reports another zoom,
+// keepZoom accepts the move while the default still verifies and corrects zoom.
+func TestMoveToPositionZoomMismatchWithAndWithoutKeepZoom(t *testing.T) {
+	for _, keepZoom := range []bool{true, false} {
+		client := &fakePTZMoveClient{
+			current:           ptzTarget{Zoom: 0.6},
+			absoluteKeepsZoom: true,
+		}
+		target := ptzTarget{Pan: 0.5, Tilt: -0.25, Zoom: 0.2, KeepZoom: keepZoom}
+		if keepZoom {
+			target.Zoom = 0 // as MoveToPosition does
+		}
+		options := testPTZMoveOptions()
+		options.NoProgressTimeout = 3 * time.Millisecond
+
+		if err := moveToPosition(client, ptzMoveSupport{Absolute: true, Continuous: true}, target, options); err != nil {
+			t.Fatalf("keepZoom=%v: moveToPosition() error = %v", keepZoom, err)
+		}
+		if keepZoom {
+			if len(client.continuousVelocities) != 0 || client.current.Zoom != 0.6 {
+				t.Fatalf("keepZoom: continuous calls = %d, zoom = %v; want 0 calls and zoom 0.6",
+					len(client.continuousVelocities), client.current.Zoom)
+			}
+			continue
+		}
+		if len(client.continuousVelocities) == 0 {
+			t.Fatal("without keepZoom: zoom mismatch was not corrected by the continuous fallback")
+		}
+		first := client.continuousVelocities[0]
+		if first.Pan != 0 || first.Tilt != 0 || first.Zoom >= 0 {
+			t.Fatalf("without keepZoom: first fallback velocity = %+v, want zoom-out only", first)
+		}
+		if client.current.Zoom != 0.2 {
+			t.Fatalf("without keepZoom: zoom = %v, want corrected to 0.2", client.current.Zoom)
+		}
 	}
 }

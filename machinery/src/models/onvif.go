@@ -35,7 +35,11 @@ type OnvifActionPTZ struct {
 	X      float64 `json:"x" bson:"x"`
 	Y      float64 `json:"y" bson:"y"`
 	Z      float64 `json:"z" bson:"z"`
-	Preset string  `json:"preset" bson:"preset"`
+	// KeepZoom makes an absolute-move a pan/tilt-only move: Z is ignored and
+	// the camera's zoom is never sent, verified or corrected. Older clients
+	// leave it out (false), which keeps moving and verifying zoom as before.
+	KeepZoom bool   `json:"keepZoom" bson:"keepZoom"`
+	Preset   string `json:"preset" bson:"preset"`
 }
 
 type OnvifActionPreset struct {

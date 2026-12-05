@@ -55,3 +55,40 @@ func containsKey(encoded []byte, key string) bool {
 	_, ok := fields[key]
 	return ok
 }
+
+// TestOnvifActionPTZKeepZoomJSON decodes an update-ptz-position value the way
+// the MQTT router and onvif.HandleONVIFActions do (OnvifAction, then its
+// payload into OnvifActionPTZ).
+func TestOnvifActionPTZKeepZoomJSON(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "keepZoom true", value: `{"action":"absolute-move","payload":{"x":0.1,"y":-0.2,"z":0.3,"keepZoom":true}}`, want: true},
+		{name: "keepZoom false", value: `{"action":"absolute-move","payload":{"x":0.1,"y":-0.2,"z":0.3,"keepZoom":false}}`, want: false},
+		{name: "keepZoom absent (older frontends)", value: `{"action":"absolute-move","payload":{"x":0.1,"y":-0.2,"z":0.3}}`, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var action models.OnvifAction
+			if err := json.Unmarshal([]byte(test.value), &action); err != nil {
+				t.Fatal(err)
+			}
+			payload, err := json.Marshal(action.Payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ptz models.OnvifActionPTZ
+			if err := json.Unmarshal(payload, &ptz); err != nil {
+				t.Fatal(err)
+			}
+			if action.Action != "absolute-move" || ptz.KeepZoom != test.want {
+				t.Fatalf("action = %q, KeepZoom = %v; want absolute-move, %v", action.Action, ptz.KeepZoom, test.want)
+			}
+			if ptz.X != 0.1 || ptz.Y != -0.2 || ptz.Z != 0.3 {
+				t.Fatalf("x/y/z = %v/%v/%v, want 0.1/-0.2/0.3", ptz.X, ptz.Y, ptz.Z)
+			}
+		})
+	}
+}
