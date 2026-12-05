@@ -253,7 +253,7 @@ describe('ImageCanvas region editing', () => {
     expect(canvas.editor.scaleRegionToFrameSize).toHaveBeenCalledWith(
       expect.anything(),
       640,
-      360,
+      360
     );
 
     canvas.editor.onRegionMoveEnd('1', {});
@@ -271,7 +271,7 @@ describe('ImageCanvas region editing', () => {
           { x: 0.9, y: 0.1 },
           { x: 0.5, y: 0.9 },
         ],
-      }),
+      })
     );
 
     canvas.editor.onSelectionEnd({ x: 64, y: 36, width: 512, height: 288 });
@@ -291,7 +291,7 @@ describe('ImageCanvas region editing', () => {
     expect(props.onDeleteRegion).toHaveBeenCalledWith(
       'device-1',
       '1',
-      expect.objectContaining({ x: 0.1, y: 0.1, width: 0.8, height: 0.8 }),
+      expect.objectContaining({ x: 0.1, y: 0.1, width: 0.8, height: 0.8 })
     );
   });
 
@@ -311,7 +311,7 @@ describe('ImageCanvas region editing', () => {
     expect(props.onUpdateRegion).toHaveBeenCalledWith(
       'device-1',
       '1',
-      sourceRegion,
+      sourceRegion
     );
   });
 });
