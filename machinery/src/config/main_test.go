@@ -120,6 +120,55 @@ func TestApplyAgentEnvVarsRTSPTransport(t *testing.T) {
 	}
 }
 
+func TestApplyAgentEnvVarsS3Compatible(t *testing.T) {
+	t.Setenv("AGENT_S3COMPATIBLE_ENDPOINT", "https://s3.example.com:9000")
+	t.Setenv("AGENT_S3COMPATIBLE_REGION", "eu-west-1")
+	t.Setenv("AGENT_S3COMPATIBLE_BUCKET", "recordings")
+	t.Setenv("AGENT_S3COMPATIBLE_ACCESS_KEY", "access")
+	t.Setenv("AGENT_S3COMPATIBLE_SECRET_KEY", "secret")
+	t.Setenv("AGENT_S3COMPATIBLE_DIRECTORY", "site-1")
+	t.Setenv("AGENT_S3COMPATIBLE_ADDRESSING_STYLE", "path")
+	// Factory deployments do not call initConfigPointers, so the
+	// S3-compatible storage settings must be created when they are first set.
+	configuration := &models.Configuration{}
+
+	applyAgentEnvVars(configuration, "", false)
+
+	want := models.S3Compat{
+		Endpoint:        "https://s3.example.com:9000",
+		Region:          "eu-west-1",
+		Bucket:          "recordings",
+		AccessKey:       "access",
+		SecretKey:       "secret",
+		Directory:       "site-1",
+		AddressingStyle: "path",
+	}
+	if configuration.Config.S3Compatible == nil || *configuration.Config.S3Compatible != want {
+		t.Fatalf("S3Compatible = %+v, want %+v", configuration.Config.S3Compatible, want)
+	}
+}
+
+func TestOverrideWithEnvironmentVariablesLayersS3Compatible(t *testing.T) {
+	clearAgentEnv(t)
+	t.Setenv("GLOBAL_AGENT_CLOUD", "s3compatible")
+	t.Setenv("GLOBAL_AGENT_S3COMPATIBLE_ENDPOINT", "https://s3.example.com")
+	t.Setenv("GLOBAL_AGENT_S3COMPATIBLE_BUCKET", "shared")
+	t.Setenv("AGENT_S3COMPATIBLE_BUCKET", "front-door")
+	configuration := &models.Configuration{}
+
+	OverrideWithEnvironmentVariables(configuration)
+
+	if got := configuration.Config.S3Compatible; got.Endpoint != "https://s3.example.com" || got.Bucket != "front-door" || configuration.Config.Cloud != "s3compatible" {
+		t.Fatalf("effective S3Compatible = %+v (cloud %q), want the global endpoint and the per-agent bucket", got, configuration.Config.Cloud)
+	}
+	if got := configuration.GlobalConfig.S3Compatible; got.Endpoint != "https://s3.example.com" || got.Bucket != "shared" {
+		t.Fatalf("global S3Compatible = %+v", got)
+	}
+	if got := configuration.CustomConfig.S3Compatible; got.Endpoint != "" || got.Bucket != "front-door" {
+		t.Fatalf("custom S3Compatible = %+v, want only the per-agent bucket", got)
+	}
+}
+
 func TestApplyAgentEnvVarsONVIFPTZSpeed(t *testing.T) {
 	tests := []struct {
 		value string

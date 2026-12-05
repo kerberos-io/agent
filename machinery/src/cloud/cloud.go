@@ -109,8 +109,8 @@ func HandleUpload(configDirectory string, configuration *models.Configuration, c
 						// Todo: implement gdrive upload
 					} else if config.Cloud == "onedrive" {
 						// Todo: implement onedrive upload
-					} else if config.Cloud == "minio" {
-						// Todo: implement minio upload
+					} else if config.Cloud == "s3compatible" {
+						uploaded, configured, err = UploadS3Compatible(configuration, fileName)
 					} else if config.Cloud == "webdav" {
 						// Todo: implement webdav upload
 					} else if config.Cloud == "ftp" {
@@ -1554,7 +1554,7 @@ func VerifyHub(c *gin.Context, configuredHubURI string) {
 // @Summary Will verify the persistence.
 // @Description Will verify the persistence.
 // @Success 200 {object} models.APIResponse
-func VerifyPersistence(c *gin.Context, configDirectory, configuredHubURI, configuredVaultURI string) {
+func VerifyPersistence(c *gin.Context, configDirectory, configuredHubURI, configuredVaultURI, configuredS3CompatibleEndpoint string) {
 
 	var config models.Config
 	err := c.BindJSON(&config)
@@ -1562,6 +1562,8 @@ func VerifyPersistence(c *gin.Context, configDirectory, configuredHubURI, config
 
 		if config.Cloud == "dropbox" {
 			VerifyDropbox(config, c)
+		} else if config.Cloud == "s3compatible" {
+			VerifyS3Compatible(config, configuredS3CompatibleEndpoint, c)
 		} else if config.Cloud == "s3" || config.Cloud == "kerberoshub" {
 
 			if config.HubURI == "" ||

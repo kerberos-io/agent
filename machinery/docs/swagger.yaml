@@ -229,6 +229,8 @@ definitions:
         type: string
       s3:
         $ref: '#/definitions/models.S3'
+      s3compatible:
+        $ref: '#/definitions/models.S3Compat'
       signing:
         $ref: '#/definitions/models.Signing'
       stunuri:
@@ -479,6 +481,26 @@ definitions:
       secretkey:
         type: string
       username:
+        type: string
+    type: object
+  models.S3Compat:
+    properties:
+      access_key:
+        type: string
+      addressing_style:
+        description: |-
+          AddressingStyle selects how requests address the bucket: "auto"
+          (default), "path" or "virtual".
+        type: string
+      bucket:
+        type: string
+      directory:
+        type: string
+      endpoint:
+        type: string
+      region:
+        type: string
+      secret_key:
         type: string
     type: object
   models.Signing:

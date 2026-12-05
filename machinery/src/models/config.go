@@ -31,6 +31,7 @@ type Config struct {
 	KStorage                *KStorage    `json:"kstorage,omitempty" bson:"kstorage,omitempty"`
 	KStorageSecondary       *KStorage    `json:"kstorage_secondary,omitempty" bson:"kstorage_secondary,omitempty"`
 	Dropbox                 *Dropbox     `json:"dropbox,omitempty" bson:"dropbox,omitempty"`
+	S3Compatible            *S3Compat    `json:"s3compatible,omitempty" bson:"s3compatible,omitempty"`
 	MQTTURI                 string       `json:"mqtturi" bson:"mqtturi,omitempty"`
 	MQTTUsername            string       `json:"mqtt_username" bson:"mqtt_username"`
 	MQTTPassword            string       `json:"mqtt_password" bson:"mqtt_password"`
@@ -212,6 +213,25 @@ type KStorage struct {
 type Dropbox struct {
 	AccessToken string `json:"access_token,omitempty" bson:"access_token,omitempty"`
 	Directory   string `json:"directory,omitempty" bson:"directory,omitempty"`
+}
+
+// S3Compat holds the settings of the S3-compatible storage provider (cloud
+// "s3compatible"): AWS S3 or any other storage with an S3-compatible API, such
+// as MinIO, Ceph, Garage, Wasabi, Backblaze B2 or Cloudflare R2. Endpoint is
+// the URL of the S3 API including the scheme, for example
+// "https://s3.eu-west-1.amazonaws.com". Region is optional; when empty it is
+// looked up from the bucket.
+type S3Compat struct {
+	Endpoint  string `json:"endpoint,omitempty" bson:"endpoint,omitempty"`
+	Region    string `json:"region,omitempty" bson:"region,omitempty"`
+	Bucket    string `json:"bucket,omitempty" bson:"bucket,omitempty"`
+	AccessKey string `json:"access_key,omitempty" bson:"access_key,omitempty"`
+	SecretKey string `json:"secret_key,omitempty" bson:"secret_key,omitempty"`
+	Directory string `json:"directory,omitempty" bson:"directory,omitempty"`
+
+	// AddressingStyle selects how requests address the bucket: "auto"
+	// (default), "path" or "virtual".
+	AddressingStyle string `json:"addressing_style,omitempty" bson:"addressing_style,omitempty"`
 }
 
 // Encryption
