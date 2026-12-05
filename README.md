@@ -335,7 +335,7 @@ Notes:
 | `LOG_LEVEL`                                 | Level for logging, could be "info", "warning", "debug", "error" or "fatal".                     | "info"                         |
 | `LOG_OUTPUT`                                | Logging output format "json" or "text".                                                         | "text"                         |
 | `LOG_FILE`                                  | Also write logs to rotating files in `LOG_DIRECTORY`, "true" or "false". See [Log files](#log-files). | "false"                        |
-| `LOG_DIRECTORY`                             | Directory for log files when `LOG_FILE` is enabled.                                             | "data/log" in the `-config` directory |
+| `LOG_DIRECTORY`                             | Directory for log files when `LOG_FILE` is enabled. A relative path is resolved from the `-config` directory. | "data/log" in the `-config` directory |
 | `LOG_FILE_MAX_SIZE`                         | Size in MB after which the log file is rotated.                                                 | "10"                           |
 | `LOG_FILE_MAX_BACKUPS`                      | Number of rotated log files to keep, "0" keeps all of them.                                     | "5"                            |
 | `LOG_FILE_MAX_AGE`                          | Days to keep rotated log files, "0" keeps them regardless of age.                               | "0"                            |

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -218,7 +219,7 @@ func TestOpenLogFileWritesEntriesToStdoutAndFile(t *testing.T) {
 
 	logger := log.New()
 	var stdout bytes.Buffer
-	configureLogger(logger, io.MultiWriter(&stdout, logFile), "info", "json", time.UTC)
+	configureLogger(logger, teeWriter{stdout: &stdout, file: logFile}, "info", "json", time.UTC)
 	logger.WithField("event", "test_event").Info("written to stdout and file")
 
 	contents, err := os.ReadFile(wantFilename)
@@ -252,6 +253,26 @@ func TestOpenLogFileUsesConfiguredDirectoryAndLimits(t *testing.T) {
 	if logFile.MaxSize != 25 || logFile.MaxBackups != 0 || logFile.MaxAge != 7 {
 		t.Fatalf("limits = (size %d, backups %d, age %d), want (25, 0, 7)",
 			logFile.MaxSize, logFile.MaxBackups, logFile.MaxAge)
+	}
+}
+
+func TestOpenLogFileResolvesRelativeDirectoryFromConfigDirectory(t *testing.T) {
+	t.Setenv("LOG_FILE", "true")
+	t.Setenv("LOG_DIRECTORY", "logs")
+	t.Setenv("LOG_FILE_MAX_SIZE", "")
+	t.Setenv("LOG_FILE_MAX_BACKUPS", "")
+	t.Setenv("LOG_FILE_MAX_AGE", "")
+	t.Chdir(t.TempDir())
+	configDirectory := t.TempDir()
+
+	logFile := openLogFile(discardLogger(), configDirectory)
+	if logFile == nil {
+		t.Fatal("openLogFile() = nil, want a log file when LOG_FILE=true")
+	}
+	t.Cleanup(func() { logFile.Close() })
+
+	if want := filepath.Join(configDirectory, "logs", "agent.log"); logFile.Filename != want {
+		t.Fatalf("Filename = %q, want %q", logFile.Filename, want)
 	}
 }
 
@@ -299,6 +320,41 @@ func TestOpenLogFileUnwritableDirectoryKeepsStdout(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), `"event":"log_file_unavailable"`) {
 		t.Fatalf("missing log_file_unavailable warning: %q", output.String())
+	}
+}
+
+type failingWriter struct {
+	err error
+}
+
+func (w failingWriter) Write([]byte) (int, error) {
+	return 0, w.err
+}
+
+func TestTeeWriterWritesLogFileWhenStdoutFails(t *testing.T) {
+	var file bytes.Buffer
+	writer := teeWriter{stdout: failingWriter{err: os.ErrClosed}, file: &file}
+
+	entry := []byte("log entry\n")
+	if n, err := writer.Write(entry); n != len(entry) || err != nil {
+		t.Fatalf("Write() = (%d, %v), want (%d, nil) when stdout fails", n, err, len(entry))
+	}
+	if file.String() != string(entry) {
+		t.Fatalf("log file = %q, want %q", file.String(), entry)
+	}
+}
+
+func TestTeeWriterWritesStdoutWhenLogFileFails(t *testing.T) {
+	var stdout bytes.Buffer
+	fileErr := errors.New("no space left on device")
+	writer := teeWriter{stdout: &stdout, file: failingWriter{err: fileErr}}
+
+	entry := []byte("log entry\n")
+	if _, err := writer.Write(entry); !errors.Is(err, fileErr) {
+		t.Fatalf("Write() error = %v, want the log file error %v", err, fileErr)
+	}
+	if stdout.String() != string(entry) {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), entry)
 	}
 }
 

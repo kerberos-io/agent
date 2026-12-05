@@ -125,7 +125,7 @@ func main() {
 	if action == "run" {
 		if logFile := openLogFile(log.StandardLogger(), configDirectory); logFile != nil {
 			defer logFile.Close()
-			logWriter = io.MultiWriter(os.Stdout, logFile)
+			logWriter = teeWriter{stdout: os.Stdout, file: logFile}
 			log.SetOutput(logWriter)
 		}
 

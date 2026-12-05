@@ -154,12 +154,27 @@ func parseLogOutput(value string) (string, error) {
 	}
 }
 
+// teeWriter writes every log entry to stdout and to the log file. Unlike
+// io.MultiWriter it does not stop at the first failing writer, so the log file
+// still gets the entries when stdout cannot be written, and a log file that
+// cannot be written, for example on a full disk, does not stop logging to
+// stdout. Only log file errors are returned.
+type teeWriter struct {
+	stdout io.Writer
+	file   io.Writer
+}
+
+func (w teeWriter) Write(p []byte) (int, error) {
+	_, _ = w.stdout.Write(p)
+	return w.file.Write(p)
+}
+
 // openLogFile returns a size-rotated log file when LOG_FILE is enabled, and nil
 // otherwise. The file is named agent.log and lives in LOG_DIRECTORY, which
-// defaults to data/log inside the configuration directory. Invalid limits fall
-// back to their defaults, and a log file that cannot be written leaves logging
-// on stdout only. Both are reported through logger instead of stopping the
-// Agent.
+// defaults to data/log. Like the default, a relative LOG_DIRECTORY is resolved
+// from the configuration directory. Invalid limits fall back to their
+// defaults, and a log file that cannot be written leaves logging on stdout
+// only. Both are reported through logger instead of stopping the Agent.
 func openLogFile(logger *log.Logger, configDirectory string) *lumberjack.Logger {
 	enabledValue := os.Getenv("LOG_FILE")
 	enabled, err := parseLogFileEnabled(enabledValue)
@@ -188,7 +203,10 @@ func openLogFile(logger *log.Logger, configDirectory string) *lumberjack.Logger 
 
 	directory := strings.TrimSpace(os.Getenv("LOG_DIRECTORY"))
 	if directory == "" {
-		directory = filepath.Join(configDirectory, defaultLogDirectory)
+		directory = defaultLogDirectory
+	}
+	if !filepath.IsAbs(directory) {
+		directory = filepath.Join(configDirectory, directory)
 	}
 	logFile := &lumberjack.Logger{
 		Filename:   filepath.Join(directory, logFileName),
