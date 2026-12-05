@@ -377,55 +377,76 @@ func configurationDebugLogFields(config models.Config) log.Fields {
 	}
 }
 
+// Decrypt writes each decrypted recording to a decrypted/ folder next to it.
+// For a directory, recordings that are not encrypted (for example made before
+// encryption was enabled) are skipped instead of stopping the whole run.
 func Decrypt(directoryOrFile string, symmetricKey []byte) {
-	// Check if file or directory
-	fileInfo, err := os.Stat(directoryOrFile)
+	result, err := decryptRecordings(directoryOrFile, symmetricKey)
 	if err != nil {
 		log.Fatal(err.Error())
 		return
 	}
+	log.WithFields(log.Fields{
+		"component": "encryption",
+		"event":     "decrypt_finished",
+		"decrypted": result.decrypted,
+		"skipped":   len(result.skipped),
+	}).Info("Decrypting recordings finished")
+}
 
-	var files []string
+type decryptResult struct {
+	decrypted int
+	skipped   []string
+}
+
+func decryptRecordings(directoryOrFile string, symmetricKey []byte) (decryptResult, error) {
+	var result decryptResult
+	fileInfo, err := os.Stat(directoryOrFile)
+	if err != nil {
+		return result, err
+	}
+
+	files := []string{directoryOrFile}
 	if fileInfo.IsDir() {
 		dir, err := ReadRecordingDirectory(directoryOrFile)
 		if err != nil {
-			log.Fatal(err.Error())
-			return
+			return result, err
 		}
+		files = files[:0]
 		for _, file := range dir {
 			files = append(files, filepath.Join(directoryOrFile, file.Name()))
 		}
-	} else {
-		files = append(files, directoryOrFile)
 	}
 
-	// We'll loop over all files and decrypt them one by one.
 	for _, file := range files {
-
-		// Read file
 		content, err := os.ReadFile(file)
 		if err != nil {
-			log.Fatal(err.Error())
-			return
+			return result, err
 		}
-		// Decrypt using AES key
 		decrypted, err := encryption.DecryptRecording(content, string(symmetricKey))
+		if fileInfo.IsDir() && errors.Is(err, encryption.ErrRecordingFormat) {
+			log.WithFields(log.Fields{
+				"component": "encryption",
+				"event":     "decrypt_skipped",
+				"path":      file,
+			}).Warn("Skipping recording that is not encrypted")
+			result.skipped = append(result.skipped, file)
+			continue
+		}
 		if err != nil {
-			log.Fatal("Something went wrong while decrypting: " + err.Error())
-			return
+			return result, fmt.Errorf("something went wrong while decrypting %s: %w", file, err)
 		}
 
 		outputDirectory := filepath.Join(filepath.Dir(file), "decrypted")
 		if err := os.MkdirAll(outputDirectory, 0o755); err != nil {
-			log.Fatal(err.Error())
-			return
+			return result, err
 		}
-		err = os.WriteFile(filepath.Join(outputDirectory, filepath.Base(file)), []byte(decrypted), 0644)
-		if err != nil {
-			log.Fatal(err.Error())
-			return
+		if err := os.WriteFile(filepath.Join(outputDirectory, filepath.Base(file)), decrypted, 0644); err != nil {
+			return result, err
 		}
+		result.decrypted++
 	}
+	return result, nil
 }
 
 func ImageToBytes(img *image.Image) ([]byte, error) {

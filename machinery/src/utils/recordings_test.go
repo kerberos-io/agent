@@ -309,3 +309,53 @@ func TestDecryptDirectoryIncludesDatedRecordingsAndSkipsOutputs(t *testing.T) {
 		t.Fatalf("recording count = %d, want %d (excluding decrypted outputs)", got, len(names))
 	}
 }
+
+func TestDecryptDirectorySkipsRecordingsThatAreNotEncrypted(t *testing.T) {
+	directory := t.TempDir()
+	key := []byte("0123456789abcdef0123456789abcdef")
+	payload := []byte("recording-payload")
+	ciphertext, err := encryption.EncryptRecording(payload, string(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		"plain.mp4":                 payload,
+		"empty.mp4":                 nil,
+		"2026/01/02/encrypted.mp4":  ciphertext,
+		"2026/01/03/encrypted2.mp4": ciphertext,
+	}
+	for name, content := range files {
+		filePath := filepath.Join(directory, name)
+		if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filePath, content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	result, err := decryptRecordings(directory, key)
+	if err != nil || result.decrypted != 2 || len(result.skipped) != 2 {
+		t.Fatalf("decryptRecordings() = %+v, %v; want 2 decrypted, 2 skipped", result, err)
+	}
+	for _, name := range []string{"2026/01/02/encrypted.mp4", "2026/01/03/encrypted2.mp4"} {
+		output := filepath.Join(directory, filepath.Dir(name), "decrypted", filepath.Base(name))
+		content, err := os.ReadFile(output)
+		if err != nil || string(content) != string(payload) {
+			t.Fatalf("decrypted %q = %q, %v", name, content, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(directory, "decrypted")); !os.IsNotExist(err) {
+		t.Fatalf("skipped recordings must not get a decrypted/ folder: %v", err)
+	}
+
+	// A single file that is not encrypted is still an error.
+	if _, err := decryptRecordings(filepath.Join(directory, "plain.mp4"), key); !errors.Is(err, encryption.ErrRecordingFormat) {
+		t.Fatalf("single plain file error = %v, want %v", err, encryption.ErrRecordingFormat)
+	}
+	// A wrong key still stops the run instead of skipping every recording.
+	wrongKey := []byte("fedcba9876543210fedcba9876543210")
+	if _, err := decryptRecordings(directory, wrongKey); !errors.Is(err, encryption.ErrRecordingDecrypt) {
+		t.Fatalf("wrong key error = %v, want %v", err, encryption.ErrRecordingDecrypt)
+	}
+}
