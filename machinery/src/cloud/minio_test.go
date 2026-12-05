@@ -438,6 +438,32 @@ func TestVerifyPersistenceMinIOUploadsTestRecording(t *testing.T) {
 	}
 }
 
+func TestVerifyPersistenceMinIOOverTLS(t *testing.T) {
+	server, requests := newFakeS3(t, true, http.StatusOK, "")
+
+	// The test server uses a self-signed certificate. The error is reported
+	// right away instead of being retried until the deadline.
+	t.Setenv("AGENT_TLS_INSECURE", "false")
+	start := time.Now()
+	recorder := verifyMinIOPersistence(t, testMinIO(server.URL), server.URL)
+	body := recorder.Body.String()
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(body, "The connection to the endpoint failed: ") || !strings.Contains(body, "certificate") {
+		t.Fatalf("status = %d, body = %s, want 400 with a certificate error", recorder.Code, recorder.Body.String())
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("verification took %s, want the certificate error reported right away", elapsed)
+	}
+
+	t.Setenv("AGENT_TLS_INSECURE", "true")
+	recorder = verifyMinIOPersistence(t, testMinIO(server.URL), server.URL)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s, want 200 with AGENT_TLS_INSECURE", recorder.Code, recorder.Body.String())
+	}
+	if got := requests(); len(got) != 1 || got[0].method != http.MethodPut {
+		t.Fatalf("got %d requests, want 1 PUT", len(got))
+	}
+}
+
 func TestVerifyPersistenceMinIORejectsUnsavedEndpoint(t *testing.T) {
 	server, requests := newFakeS3(t, false, http.StatusOK, "")
 
@@ -457,6 +483,76 @@ func TestVerifyPersistenceMinIORejectsUnsavedEndpoint(t *testing.T) {
 	}
 	if got := requests(); len(got) != 0 {
 		t.Fatalf("got %d requests to an endpoint that was not saved, want none", len(got))
+	}
+}
+
+func TestVerifyPersistenceMinIORefusesRedirectToAnotherHost(t *testing.T) {
+	// Without a region the first request is the bucket region lookup, with a
+	// region it is the upload itself. Neither may follow a redirect away from
+	// the saved endpoint, because minio-go would sign it for the new host and
+	// send its retries there.
+	for name, region := range map[string]string{
+		"upload":        "us-east-1",
+		"region lookup": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			other, otherRequests := newFakeS3(t, false, http.StatusOK, "")
+			saved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				http.Redirect(w, r, other.URL+r.URL.RequestURI(), http.StatusFound)
+			}))
+			t.Cleanup(saved.Close)
+
+			settings := testMinIO(saved.URL)
+			settings.Region = region
+			recorder := verifyMinIOPersistence(t, settings, saved.URL)
+
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, body = %s, want 400", recorder.Code, recorder.Body.String())
+			}
+			if !strings.Contains(recorder.Body.String(), "redirect (302 Found)") {
+				t.Fatalf("body = %s, want it to report the redirect", recorder.Body.String())
+			}
+			if got := otherRequests(); len(got) != 0 {
+				t.Fatalf("got %d requests to the redirect target, want none", len(got))
+			}
+		})
+	}
+}
+
+func TestVerifyPersistenceMinIOAppliesDeadlineToRegionLookup(t *testing.T) {
+	timeout := minioVerifyTimeout
+	minioVerifyTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { minioVerifyTimeout = timeout })
+
+	// The region lookup does not answer until the client gives up, or for
+	// five seconds if it never does.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Has("location") {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
+			return
+		}
+		w.Header().Set("ETag", `"0123456789abcdef"`)
+	}))
+	t.Cleanup(server.Close)
+
+	settings := testMinIO(server.URL)
+	settings.Region = ""
+	start := time.Now()
+	recorder := verifyMinIOPersistence(t, settings, server.URL)
+	elapsed := time.Since(start)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, body = %s, want 400", recorder.Code, recorder.Body.String())
+	}
+	if !strings.Contains(recorder.Body.String(), "did not complete the test upload within 200ms") {
+		t.Fatalf("body = %s, want it to report the timeout", recorder.Body.String())
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("verification took %s, want it to stop at the %s deadline", elapsed, minioVerifyTimeout)
 	}
 }
 

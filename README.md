@@ -567,7 +567,9 @@ docker run -p 80:80 --name mycamera \
   `event-regioncoordinates` and `event-numberofchanges`.
 - **Verify Connection** uploads a short test video,
   `<directory>/kerberos-agent-test.mp4`. Save the endpoint first: like the
-  Kerberos Vault check, the verification only contacts the saved endpoint.
+  Kerberos Vault check, the verification only contacts the saved endpoint and
+  does not follow redirects to another address. It reports the first
+  connection error, and gives up after 30 seconds.
 - If an upload fails, the recording stays queued and is retried. Successful
   uploads follow `AGENT_REMOVE_AFTER_UPLOAD`. As with Kerberos Vault, while the
   settings are incomplete or invalid the Agent logs an error and removes
