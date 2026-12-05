@@ -2,7 +2,11 @@
 import { vi } from 'vitest';
 /* eslint-disable react/prop-types */
 import React from 'react';
+import { render } from '@testing-library/react';
 import { Settings } from './Settings';
+import agentReducer from '../../reducers/agent';
+
+const imageCanvasProps = [];
 
 vi.mock('rxjs', () => ({
   interval: vi.fn(() => ({
@@ -46,7 +50,10 @@ vi.mock('@giantmachines/redux-websocket', () => ({
   send: vi.fn(),
 }));
 vi.mock('../../components/ImageCanvas/ImageCanvas', () => ({
-  default: () => null,
+  default: (props) => {
+    imageCanvasProps.push(props);
+    return null;
+  },
 }));
 vi.mock('../../websocket', () => ({
   default: 'uuid-1',
@@ -254,6 +261,119 @@ describe('Settings persistence', () => {
         endpoint: 'https://s3.example.com:9000',
         [keys[index]]: `value-${index}`,
       });
+    });
+  });
+});
+
+describe('Settings region editor', () => {
+  const renderConditions = (region) => {
+    const props = {
+      t: (value) => value,
+      connected: true,
+      config: { config: { offline: 'false', region } },
+      images: ['snapshot'],
+      dispatchVerifyHub: vi.fn(),
+      dispatchVerifyPersistence: vi.fn(),
+      dispatchVerifySecondaryPersistence: vi.fn(),
+      dispatchGetConfig: vi.fn(),
+      dispatchUpdateConfig: vi.fn(),
+      dispatchSaveConfig: vi.fn(),
+      dispatchAddRegion: vi.fn(),
+      dispatchUpdateRegion: vi.fn(),
+      dispatchRemoveRegion: vi.fn(),
+      dispatchVerifyCamera: vi.fn(),
+      dispatchVerifyOnvif: vi.fn(),
+      dispatchSend: vi.fn(),
+    };
+    const settings = new Settings(props);
+    settings.props = props;
+    settings.state = {
+      ...settings.state,
+      selectedTab: 'conditions',
+      search: '',
+    };
+    imageCanvasProps.length = 0;
+    render(settings.render());
+    return imageCanvasProps[imageCanvasProps.length - 1];
+  };
+
+  it('passes the coordinate space of a normalized region to the editor', () => {
+    const polygon = [
+      {
+        id: '1',
+        coordinates: [
+          { x: 0.1, y: 0.1 },
+          { x: 0.9, y: 0.1 },
+          { x: 0.5, y: 0.9 },
+        ],
+      },
+    ];
+    const canvas = renderConditions({
+      coordinate_space: 'normalized',
+      polygon,
+    });
+    expect(canvas).toBeDefined();
+    expect(canvas.coordinateSpace).toBe('normalized');
+    expect(canvas.polygons).toBe(polygon);
+  });
+
+  it('passes no coordinate space for a legacy region', () => {
+    const canvas = renderConditions({ polygon: [] });
+    expect(canvas).toBeDefined();
+    expect(canvas.coordinateSpace).toBeUndefined();
+  });
+});
+
+describe('agent reducer region editing', () => {
+  const state = (region) => ({
+    config: { config: { offline: 'false', region } },
+  });
+  const normalizedPoints = [
+    { x: 0.1, y: 0.1 },
+    { x: 0.9, y: 0.1 },
+    { x: 0.5, y: 0.9 },
+  ];
+
+  it('keeps coordinate_space when regions are added, updated and removed', () => {
+    let next = agentReducer(
+      state({ coordinate_space: 'normalized', polygon: [] }),
+      { type: 'ADD_REGION', id: '1', polygon: { points: normalizedPoints } }
+    );
+    expect(next.config.config.region).toEqual({
+      coordinate_space: 'normalized',
+      polygon: [{ id: '1', coordinates: normalizedPoints }],
+    });
+
+    const moved = [
+      { x: 0.2, y: 0.2 },
+      { x: 0.8, y: 0.2 },
+      { x: 0.5, y: 0.8 },
+    ];
+    next = agentReducer(next, {
+      type: 'UPDATE_REGION',
+      id: '1',
+      polygon: { points: moved },
+    });
+    expect(next.config.config.region).toEqual({
+      coordinate_space: 'normalized',
+      polygon: [{ id: '1', coordinates: moved }],
+    });
+
+    next = agentReducer(next, { type: 'REMOVE_REGION', id: '1' });
+    expect(next.config.config.region).toEqual({
+      coordinate_space: 'normalized',
+      polygon: [],
+    });
+  });
+
+  it('keeps a legacy region legacy', () => {
+    const next = agentReducer(state({ polygon: [] }), {
+      type: 'ADD_REGION',
+      id: '1',
+      polygon: { points: [{ x: 64, y: 36 }] },
+    });
+    expect(next.config.config.region).toEqual({
+      polygon: [{ id: '1', coordinates: [{ x: 64, y: 36 }] }],
     });
   });
 });

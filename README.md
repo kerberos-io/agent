@@ -125,7 +125,7 @@ This repository contains everything you'll need to know about our core product, 
 - End-to-end encryption through MQTT using RSA and AES (livestreaming, ONVIF, remote configuration, etc)
 - Conditional recording: offline mode, motion region, time table, continuous recording, webhook condition etc.
 - Post- and pre-recording for motion detection.
-- Encryption at rest using AES-256-CBC.
+- Encryption at rest using AES-256-GCM.
 - Ability to create fragmented recordings, and streaming through HLS fMP4.
 - [Deploy where you want](#how-to-run-and-deploy-a-kerberos-agent) with the tools you use: `docker`, `docker compose`, `ansible`, `terraform`, `kubernetes`, etc.
 - Cloud storage/persistance: Kerberos Hub, Kerberos Vault, Dropbox and S3-compatible storage. [(WIP: Storj, Google Drive, FTP etc.)](https://github.com/kerberos-io/agent/issues/95)
@@ -334,6 +334,11 @@ Notes:
 | --------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------ |
 | `LOG_LEVEL`                                 | Level for logging, could be "info", "warning", "debug", "error" or "fatal".                     | "info"                         |
 | `LOG_OUTPUT`                                | Logging output format "json" or "text".                                                         | "text"                         |
+| `LOG_FILE`                                  | Also write logs to rotating files in `LOG_DIRECTORY`, "true" or "false". See [Log files](#log-files). | "false"                        |
+| `LOG_DIRECTORY`                             | Directory for log files when `LOG_FILE` is enabled. A relative path is resolved from the `-config` directory. | "data/log" in the `-config` directory |
+| `LOG_FILE_MAX_SIZE`                         | Size in MB after which the log file is rotated.                                                 | "10"                           |
+| `LOG_FILE_MAX_BACKUPS`                      | Number of rotated log files to keep, "0" keeps all of them.                                     | "5"                            |
+| `LOG_FILE_MAX_AGE`                          | Days to keep rotated log files, "0" keeps them regardless of age.                               | "0"                            |
 | `AGENT_PORT`                                | HTTP web server port. Overrides the `-port` command-line value and must be between 1 and 65535. | "80"                           |
 | `AGENT_MODE`                                | You can choose to run this in 'release' for production, and or 'demo' for showcasing.           | "release"                      |
 | `AGENT_TLS_INSECURE`                        | Specify if you want to use `InsecureSkipVerify` for the internal HTTP client.                   | "false"                        |
@@ -350,6 +355,7 @@ Notes:
 | `AGENT_TIME`                                | Enable the timetable for Kerberos Agent                                                         | "false"                        |
 | `AGENT_TIMETABLE`                           | A (weekly) time table to specify when to make recordings "start1,end1,start2,end2;start1..      | ""                             |
 | `AGENT_REGION_POLYGON`                      | One or more polygons for motion detection. Points are "x,y" separated by ";", polygons are separated by "\|": "x1,y1;x2,y2;x3,y3\|x1,y1;x2,y2;x3,y3". Each polygon needs at least 3 points. | ""                             |
+| `AGENT_REGION_COORDINATE_SPACE`             | How the `AGENT_REGION_POLYGON` points are expressed. "normalized": fractions (0-1) of the frame width and height, e.g. "0.1,0.1;0.9,0.1;0.9,0.9", independent of the resolution. Empty or "pixels": pixels of the base frame (`AGENT_CAPTURE_IPCAMERA_BASE_WIDTH`/`_HEIGHT`, or the stream size). Requires agent v3.15.0 or later. | ""                             |
 | `AGENT_CAPTURE_IPCAMERA_RTSP`               | Full-HD RTSP or RTSPS endpoint for the target camera.                                           | ""                             |
 | `AGENT_CAPTURE_IPCAMERA_RTSP_TRANSPORT`     | Transport for the RTSP streams: "tcp", "udp" or "auto" (UDP first, falls back to TCP).          | "tcp"                          |
 | `AGENT_CAPTURE_IPCAMERA_SUB_RTSP`           | RTSP or RTSPS sub-stream endpoint used for livestreaming (WebRTC).                              | ""                             |
@@ -427,6 +433,33 @@ end-to-end MQTT encryption is configured and used. A remote shell runs inside
 the Agent process environment as the Agent operating-system user; it is not an
 SSH server and does not expose a new network port. Keep the feature disabled on
 deployments where Hub owners should not have operating-system access.
+
+### Log files
+
+The Agent always logs to stdout. When you cannot capture stdout, for example
+when the Agent is started by a service manager or on a device without a
+container runtime, set `LOG_FILE=true` to also write the logs of the running
+Agent to `data/log/agent.log`:
+
+```bash
+docker run -p 80:80 --name mycamera \
+  -e LOG_FILE=true \
+  -v $(pwd)/agent/log:/home/agent/data/log \
+  -d --restart=always kerberos/agent:latest
+```
+
+As with the other volumes, make sure the Agent user can write to the mounted
+directory, see [Configure and persist with volume mounts](#configure-and-persist-with-volume-mounts).
+
+Log files use the format selected by `LOG_OUTPUT` and the level selected by
+`LOG_LEVEL`. When `agent.log` reaches `LOG_FILE_MAX_SIZE` MB it is renamed to
+`agent-<timestamp>.log`, with the rotation time in UTC, and a new `agent.log`
+is started. The Agent keeps the newest `LOG_FILE_MAX_BACKUPS` rotated files and
+removes rotated files older than `LOG_FILE_MAX_AGE` days. With the defaults,
+log files use at most about 60 MB of disk space. Use `LOG_DIRECTORY` to write
+them somewhere else. The Agent creates the directory if needed and creates the
+log files with owner-only permissions. If the directory cannot be written, the
+Agent logs a warning and continues to log to stdout only.
 
 ### Resumable upload chunk size
 
@@ -611,17 +644,22 @@ docker run -p 80:80 --name mycamera \
 
 ## Encryption
 
-You can encrypt your recordings and outgoing MQTT messages with your own AES and RSA keys by enabling the encryption settings. Once enabled, all your recordings will be encrypted using AES-256-CBC and your symmetric key. You can use the default `openssl` toolchain to decrypt the recordings with your AES key, as following:
+You can encrypt your recordings and outgoing MQTT messages with your own AES and RSA keys by enabling the encryption settings. Once enabled, all your recordings will be encrypted with AES-256-GCM, using a key that is derived from your symmetric key with PBKDF2. The format is described in [Recording encryption format](README-FILE-STRUCTURE.md#recording-encryption-format). The Agent UI still plays encrypted recordings.
 
-    openssl aes-256-cbc -d -md md5 -in encrypted.mp4 -out decrypted.mp4 -k your-key-96ab185xxxxxxxcxxxxxxxx6a59c62e8
+To decrypt recordings on disk, run the Kerberos Agent binary with the `decrypt` action and your 32-character symmetric key (`AGENT_ENCRYPTION_SYMMETRIC_KEY`). Pass a folder to decrypt every recording in it, including the dated subfolders, or pass a single recording:
 
-Or you can decrypt a folder of recordings, using the Kerberos Agent binary as following:
+    ./main -action decrypt ./data/recordings YOUR_SYMMETRIC_KEY
+    ./main -action decrypt ./data/recordings/2026/01/02/1767355200123-device-key.mp4 YOUR_SYMMETRIC_KEY
 
-    go run main.go -action decrypt ./data/recordings your-key-96ab185xxxxxxxcxxxxxxxx6a59c62e8
+Each decrypted recording is written to a `decrypted/` folder next to the original one. These are unencrypted copies, so move them off the device and delete the `decrypted/` folders when you are done. In a folder, recordings that are not encrypted, such as ones made before encryption was enabled, are skipped with a warning. A wrong key or a damaged recording stops the action with an error. In the Docker image the binary is `/home/agent/main`, so for a running container use:
 
-Or for a single file:
+    docker exec mycamera ./main -action decrypt ./data/recordings YOUR_SYMMETRIC_KEY
 
-    go run main.go -action decrypt ./data/recordings/video.mp4 your-key-96ab185xxxxxxxcxxxxxxxx6a59c62e8
+From the source code, run `go run . -action decrypt ...` in the `machinery` folder.
+
+Recordings made by releases before 3.14.5 use the OpenSSL `Salted__` format. The `decrypt` action reads them too, and so does `openssl`:
+
+    openssl aes-256-cbc -d -md md5 -in encrypted.mp4 -out decrypted.mp4 -k YOUR_SYMMETRIC_KEY
 
 ## H264 vs H265
 
@@ -687,7 +725,7 @@ Go and open two terminals: one for the `ui` project and one for the `machinery` 
 1.  Terminal A:
 
         cd machinery/
-        go run main.go -action run -port 80
+        go run . -action run -port 80
 
 2.  Terminal B:
 
@@ -733,7 +771,7 @@ You can simply run the `machinery` using following commands.
 
     git clone https://github.com/kerberos-io/agent
     cd machinery
-    go run main.go -action run -port 8082
+    go run . -action run -port 8082
 
 This will launch the Kerberos Agent and run a webserver on port `8082`, matching
 the UI development default. You can change the port together with

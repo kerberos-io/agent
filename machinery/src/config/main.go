@@ -550,6 +550,17 @@ func applyAgentEnvVars(configuration *models.Configuration, prefix string, apply
 			case "AGENT_REGION_POLYGON":
 				// One or more polygons: "x,y;x,y;x,y|x,y;x,y;x,y"
 				configuration.Config.Region.Polygon = parseRegionPolygons(value)
+				// The polygons are in the coordinate space the environment
+				// says, never the one of the region they replace (e.g. the
+				// bundled config.json is normalized, while env polygons
+				// without AGENT_REGION_COORDINATE_SPACE are legacy pixels).
+				configuration.Config.Region.CoordinateSpace = strings.TrimSpace(os.Getenv(prefix + "AGENT_REGION_COORDINATE_SPACE"))
+				break
+			case "AGENT_REGION_COORDINATE_SPACE":
+				// How AGENT_REGION_POLYGON is expressed: "normalized" (0-1
+				// fractions of the frame), or empty/"pixels" for legacy
+				// base-frame pixels.
+				configuration.Config.Region.CoordinateSpace = strings.TrimSpace(value)
 				break
 
 			/* MQTT settings for bi-directional communication */
@@ -767,6 +778,18 @@ func SaveConfig(configDirectory string, config models.Config, configuration *mod
 	if !communication.IsConfiguring.IsSet() {
 		communication.IsConfiguring.Set()
 
+		// The posted config carries the runtime-resolved base size (see
+		// utils.ResolveBaseDimensions). Persist the configured base size
+		// instead, so the coordinate space the region polygons are drawn in
+		// doesn't change when the config is saved.
+		config.Capture.IPCamera.BaseWidth = configuration.CustomConfig.Capture.IPCamera.BaseWidth
+		config.Capture.IPCamera.BaseHeight = configuration.CustomConfig.Capture.IPCamera.BaseHeight
+
+		// Store the motion region normalized (0-1). A legacy region is in
+		// pixels of the base frame the editor drew on, which is the base size
+		// resolved for the running stream.
+		config.Region = normalizeRegionForStore(config.Region, configuration)
+
 		err := StoreConfig(configDirectory, config)
 		if err != nil {
 			communication.IsConfiguring.UnSet()
@@ -799,10 +822,6 @@ func StoreConfig(configDirectory string, config models.Config) error {
 		encryptionPrivateKey = strings.ReplaceAll(encryptionPrivateKey, "\\n", "\n")
 		config.Encryption.PrivateKey = encryptionPrivateKey
 	}
-
-	// Reset the basewidth and baseheight
-	config.Capture.IPCamera.BaseWidth = 0
-	config.Capture.IPCamera.BaseHeight = 0
 
 	// Save into database
 	if os.Getenv("DEPLOYMENT") == "factory" || os.Getenv("MACHINERY_ENVIRONMENT") == "kubernetes" {

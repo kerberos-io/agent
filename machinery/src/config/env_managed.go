@@ -47,6 +47,7 @@ var envConfigFields = map[string]string{
 	"AGENT_TIME":                                   "Time",
 	"AGENT_TIMETABLE":                              "Timetable",
 	"AGENT_REGION_POLYGON":                         "Region.Polygon",
+	"AGENT_REGION_COORDINATE_SPACE":                "Region.CoordinateSpace",
 	"AGENT_MQTT_URI":                               "MQTTURI",
 	"AGENT_MQTT_USERNAME":                          "MQTTUsername",
 	"AGENT_MQTT_PASSWORD":                          "MQTTPassword",

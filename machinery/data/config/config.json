@@ -92,6 +92,7 @@
 			"x2": 800,
 			"y2": 640
 		},
+		"coordinate_space": "normalized",
 		"polygon": []
 	},
 	"cloud": "s3",

@@ -1510,6 +1510,7 @@ export class Settings extends React.Component {
                     <ImageCanvas
                       image={snapshotBase64 + images[0]}
                       polygons={config.region.polygon}
+                      coordinateSpace={config.region.coordinate_space}
                       rendered={false}
                       onAddRegion={this.onAddRegion}
                       onUpdateRegion={this.onUpdateRegion}

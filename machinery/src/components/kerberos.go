@@ -393,6 +393,13 @@ func RunAgent(parent context.Context, configDirectory string, configuration *mod
 			utils.ResolveBaseDimensions(config.Capture.IPCamera.BaseWidth, config.Capture.IPCamera.BaseHeight, width, height)
 	}
 
+	// The base size is resolved now, so a stored legacy motion region (pixels
+	// of that base frame) can be converted to normalized coordinates. This
+	// persists the converted region and updates the in-memory config before
+	// motion detection starts; it doesn't restart the agent. Env-managed
+	// regions are left alone.
+	configService.MigrateStoredRegion(configDirectory, configuration, communication)
+
 	// We are creating a queue to store the RTSP frames in, these frames will be
 	// processed by the different consumers: motion detection, recording, etc.
 	queue = packets.NewQueue()

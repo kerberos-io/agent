@@ -5,6 +5,54 @@ import { SelectionMode } from 'vott-ct/lib/js/CanvasTools/Interface/ISelectorSet
 import { RegionDataType } from 'vott-ct/lib/js/CanvasTools/Core/RegionData';
 import './ImageCanvas.css';
 
+// A region's coordinate_space. "normalized": every polygon coordinate is a
+// fraction (0-1) of the frame width/height. Anything else (missing, empty,
+// "pixels") is legacy: pixels of the agent's base frame, which is the size of
+// the snapshot this editor draws on. Only the field decides, never the values.
+export const COORDINATE_SPACE_NORMALIZED = 'normalized';
+
+export const isNormalizedCoordinateSpace = (coordinateSpace) =>
+  coordinateSpace === COORDINATE_SPACE_NORMALIZED;
+
+// Normalized values are stored clamped to [0, 1] and rounded to 4 decimals.
+export const roundNormalized = (value) => {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  if (value >= 1) return 1;
+  return Math.round(value * 10000) / 10000;
+};
+
+// Stored polygon coordinates -> pixels of the snapshot (w x h), the space the
+// drawing code (scaleRegionToFrameSize) expects. Legacy coordinates already
+// are those pixels.
+export const toSourcePixels = (coordinates, coordinateSpace, w, h) => {
+  if (!coordinates || !isNormalizedCoordinateSpace(coordinateSpace)) {
+    return coordinates;
+  }
+  return coordinates.map((c) => ({ x: c.x * w, y: c.y * h }));
+};
+
+// A region in snapshot pixels (from scaleRegionToSourceSize) -> the stored
+// coordinate space, so the config is saved in the format it was loaded in.
+export const fromSourcePixels = (regionData, coordinateSpace, w, h) => {
+  if (!regionData || !isNormalizedCoordinateSpace(coordinateSpace)) {
+    return regionData;
+  }
+  if (!w || !h) {
+    return regionData;
+  }
+  return {
+    x: roundNormalized(regionData.x / w),
+    y: roundNormalized(regionData.y / h),
+    width: roundNormalized(regionData.width / w),
+    height: roundNormalized(regionData.height / h),
+    type: regionData.type,
+    points: (regionData.points || []).map((p) => ({
+      x: roundNormalized(p.x / w),
+      y: roundNormalized(p.y / h),
+    })),
+  };
+};
+
 export class ImageCanvas extends React.Component {
   componentDidMount() {
     this.isUnmounted = false;
@@ -161,11 +209,13 @@ export class ImageCanvas extends React.Component {
 
       // Add exisiting polygons
       this.editor.RM.deleteAllRegions();
-      const { polygons } = this.props;
+      const { polygons, coordinateSpace } = this.props;
       if (polygons) {
         for (let i = 0; i < polygons.length; i += 1) {
           const polygon = polygons[i];
-          const regionData = this.tranformPolygon(polygon.coordinates);
+          const regionData = this.tranformPolygon(
+            toSourcePixels(polygon.coordinates, coordinateSpace, w, h)
+          );
           if (regionData) {
             const r = this.editor.scaleRegionToFrameSize(regionData, w, h);
             if (this.editor && this.editor.RM) {
@@ -194,37 +244,36 @@ export class ImageCanvas extends React.Component {
             type
           );
           this.editor.RM.addRegion(id, r, tags);
-          const normalized = this.editor.scaleRegionToSourceSize(r, w, h);
+          const source = this.editor.scaleRegionToSourceSize(r, w, h);
           const { device, onAddRegion } = this.props;
-          onAddRegion(device, id, normalized);
+          onAddRegion(device, id, this.toStoredRegion(source, w, h));
         }
       };
 
       this.editor.onRegionMoveEnd = (id, regionData) => {
-        const normalized = this.editor.scaleRegionToSourceSize(
-          regionData,
-          w,
-          h
-        );
+        const source = this.editor.scaleRegionToSourceSize(regionData, w, h);
         const { device, onUpdateRegion } = this.props;
-        onUpdateRegion(device, id, normalized);
+        onUpdateRegion(device, id, this.toStoredRegion(source, w, h));
       };
 
       this.editor.onRegionDelete = (id, regionData) => {
-        const normalized = this.editor.scaleRegionToSourceSize(
-          regionData,
-          w,
-          h
-        );
+        const source = this.editor.scaleRegionToSourceSize(regionData, w, h);
         const { device, onDeleteRegion } = this.props;
-        onDeleteRegion(device, id, normalized);
+        onDeleteRegion(device, id, this.toStoredRegion(source, w, h));
       };
     });
+  };
+
+  // Snapshot pixels -> the coordinate space the region was loaded in.
+  toStoredRegion = (regionData, w, h) => {
+    const { coordinateSpace } = this.props;
+    return fromSourcePixels(regionData, coordinateSpace, w, h);
   };
 
   hasEditorDataChanged = (prevProps) => {
     const {
       polygons,
+      coordinateSpace,
       device,
       onAddRegion,
       onUpdateRegion,
@@ -233,6 +282,7 @@ export class ImageCanvas extends React.Component {
 
     return (
       prevProps.polygons !== polygons ||
+      prevProps.coordinateSpace !== coordinateSpace ||
       prevProps.device !== device ||
       prevProps.onAddRegion !== onAddRegion ||
       prevProps.onUpdateRegion !== onUpdateRegion ||
@@ -331,6 +381,7 @@ export class ImageCanvas extends React.Component {
 ImageCanvas.propTypes = {
   image: PropTypes.string.isRequired,
   polygons: PropTypes.array.isRequired,
+  coordinateSpace: PropTypes.string,
   device: PropTypes.string,
   onAddRegion: PropTypes.func.isRequired,
   onUpdateRegion: PropTypes.func.isRequired,
@@ -338,6 +389,7 @@ ImageCanvas.propTypes = {
 };
 
 ImageCanvas.defaultProps = {
+  coordinateSpace: '',
   device: '',
 };
 
