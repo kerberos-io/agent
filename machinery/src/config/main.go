@@ -161,6 +161,12 @@ func OpenConfig(configDirectory string, configuration *models.Configuration) {
 		conjungo.Merge(&s3, configuration.CustomConfig.S3, opts)
 		configuration.Config.S3 = &s3
 
+		// Merge S3-compatible storage settings
+		var s3Compatible models.S3Compat
+		conjungo.Merge(&s3Compatible, configuration.GlobalConfig.S3Compatible, opts)
+		conjungo.Merge(&s3Compatible, configuration.CustomConfig.S3Compatible, opts)
+		configuration.Config.S3Compatible = &s3Compatible
+
 		// Merge Encryption settings
 		var encryption models.Encryption
 		conjungo.Merge(&encryption, configuration.GlobalConfig.Encryption, opts)
@@ -303,6 +309,9 @@ func initConfigPointers(config *models.Config) {
 	if config.Dropbox == nil {
 		config.Dropbox = &models.Dropbox{}
 	}
+	if config.S3Compatible == nil {
+		config.S3Compatible = &models.S3Compat{}
+	}
 	if config.Region == nil {
 		config.Region = &models.Region{}
 	}
@@ -360,6 +369,9 @@ func applyAgentEnvVars(configuration *models.Configuration, prefix string, apply
 	// Initialize the configuration for some new fields.
 	if configuration.Config.KStorageSecondary == nil {
 		configuration.Config.KStorageSecondary = &models.KStorage{}
+	}
+	if configuration.Config.S3Compatible == nil {
+		configuration.Config.S3Compatible = &models.S3Compat{}
 	}
 
 	for _, env := range environmentVariables {
@@ -670,6 +682,29 @@ func applyAgentEnvVars(configuration *models.Configuration, prefix string, apply
 				break
 			case "AGENT_DROPBOX_DIRECTORY":
 				configuration.Config.Dropbox.Directory = value
+				break
+
+			/* When storing in AWS S3 or another S3-compatible storage */
+			case "AGENT_S3COMPATIBLE_ENDPOINT":
+				configuration.Config.S3Compatible.Endpoint = value
+				break
+			case "AGENT_S3COMPATIBLE_REGION":
+				configuration.Config.S3Compatible.Region = value
+				break
+			case "AGENT_S3COMPATIBLE_BUCKET":
+				configuration.Config.S3Compatible.Bucket = value
+				break
+			case "AGENT_S3COMPATIBLE_ACCESS_KEY":
+				configuration.Config.S3Compatible.AccessKey = value
+				break
+			case "AGENT_S3COMPATIBLE_SECRET_KEY":
+				configuration.Config.S3Compatible.SecretKey = value
+				break
+			case "AGENT_S3COMPATIBLE_DIRECTORY":
+				configuration.Config.S3Compatible.Directory = value
+				break
+			case "AGENT_S3COMPATIBLE_ADDRESSING_STYLE":
+				configuration.Config.S3Compatible.AddressingStyle = value
 				break
 
 			/* When encryption is enabled */

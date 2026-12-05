@@ -171,3 +171,89 @@ describe('Settings liveview lifecycle', () => {
     });
   });
 });
+
+describe('Settings persistence', () => {
+  it('edits the S3-compatible storage settings under config.s3compatible', () => {
+    const findElements = (node, predicate, found = []) => {
+      if (Array.isArray(node)) {
+        node.forEach((child) => findElements(child, predicate, found));
+      } else if (node && typeof node === 'object' && node.props) {
+        if (predicate(node)) {
+          found.push(node);
+        }
+        findElements(node.props.children, predicate, found);
+      }
+      return found;
+    };
+    const props = {
+      t: (value) => value,
+      config: {
+        config: {
+          offline: 'false',
+          region: {
+            polygon: [],
+          },
+          cloud: 's3compatible',
+          s3compatible: { endpoint: 'https://s3.example.com:9000' },
+        },
+      },
+      dispatchUpdateConfig: vi.fn(),
+    };
+    const settings = new Settings(props);
+    settings.props = props;
+    settings.state = {
+      ...settings.state,
+      selectedTab: 'persistence',
+    };
+
+    expect(settings.storageTypes).toContainEqual({
+      label: 'S3-compatible storage',
+      value: 's3compatible',
+    });
+    const isS3CompatibleField = (element) =>
+      typeof element.props.label === 'string' &&
+      element.props.label.startsWith('settings.persistence.s3compatible_');
+    const fields = findElements(settings.render(), isS3CompatibleField);
+    expect(fields.map((field) => field.props.label)).toEqual([
+      'settings.persistence.s3compatible_endpoint',
+      'settings.persistence.s3compatible_region',
+      'settings.persistence.s3compatible_bucket',
+      'settings.persistence.s3compatible_directory',
+      'settings.persistence.s3compatible_addressingstyle',
+      'settings.persistence.s3compatible_accesskey',
+      'settings.persistence.s3compatible_secretkey',
+    ]);
+    expect(fields[0].props.value).toBe('https://s3.example.com:9000');
+
+    const block = 's3compatible';
+    const addressingStyle = fields[4];
+    expect(addressingStyle.props.items.map((item) => item.value)).toEqual([
+      'auto',
+      'path',
+      'virtual',
+    ]);
+    expect(addressingStyle.props.selected).toEqual(['auto']);
+    addressingStyle.props.onChange(['path']);
+    expect(props.dispatchUpdateConfig).toHaveBeenLastCalledWith(block, {
+      endpoint: 'https://s3.example.com:9000',
+      addressing_style: 'path',
+    });
+
+    const inputs = fields.filter((field) => field !== addressingStyle);
+    const keys = [
+      'endpoint',
+      'region',
+      'bucket',
+      'directory',
+      'access_key',
+      'secret_key',
+    ];
+    inputs.forEach((input, index) => {
+      input.props.onChange({ target: { value: `value-${index}` } });
+      expect(props.dispatchUpdateConfig).toHaveBeenLastCalledWith(block, {
+        endpoint: 'https://s3.example.com:9000',
+        [keys[index]]: `value-${index}`,
+      });
+    });
+  });
+});

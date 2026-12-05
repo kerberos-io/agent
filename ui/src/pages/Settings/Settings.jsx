@@ -47,6 +47,8 @@ export class Settings extends React.Component {
 
   DROPBOX = 'dropbox';
 
+  S3_COMPATIBLE = 's3compatible';
+
   constructor() {
     super();
     this.state = {
@@ -92,6 +94,10 @@ export class Settings extends React.Component {
         label: 'Dropbox',
         value: this.DROPBOX,
       },
+      {
+        label: 'S3-compatible storage',
+        value: this.S3_COMPATIBLE,
+      },
     ];
 
     this.tags = {
@@ -113,6 +119,8 @@ export class Settings extends React.Component {
         'gcp',
         'aws',
         'minio',
+        's3',
+        's3 compatible',
         'dropbox',
       ],
     };
@@ -2726,6 +2734,170 @@ export class Settings extends React.Component {
                             'access_token',
                             value,
                             config.dropbox
+                          )
+                        }
+                      />
+                    </>
+                  )}
+                  {config.cloud === this.S3_COMPATIBLE && (
+                    <>
+                      <Input
+                        noPadding
+                        label={t('settings.persistence.s3compatible_endpoint')}
+                        placeholder={t(
+                          'settings.persistence.s3compatible_description_endpoint'
+                        )}
+                        value={
+                          config.s3compatible
+                            ? config.s3compatible.endpoint
+                            : ''
+                        }
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            's3compatible',
+                            'endpoint',
+                            value,
+                            config.s3compatible
+                          )
+                        }
+                      />
+                      <Input
+                        noPadding
+                        label={t('settings.persistence.s3compatible_region')}
+                        placeholder={t(
+                          'settings.persistence.s3compatible_description_region'
+                        )}
+                        value={
+                          config.s3compatible ? config.s3compatible.region : ''
+                        }
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            's3compatible',
+                            'region',
+                            value,
+                            config.s3compatible
+                          )
+                        }
+                      />
+                      <Input
+                        noPadding
+                        label={t('settings.persistence.s3compatible_bucket')}
+                        placeholder={t(
+                          'settings.persistence.s3compatible_description_bucket'
+                        )}
+                        value={
+                          config.s3compatible ? config.s3compatible.bucket : ''
+                        }
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            's3compatible',
+                            'bucket',
+                            value,
+                            config.s3compatible
+                          )
+                        }
+                      />
+                      <Input
+                        noPadding
+                        label={t('settings.persistence.s3compatible_directory')}
+                        placeholder={t(
+                          'settings.persistence.s3compatible_description_directory'
+                        )}
+                        value={
+                          config.s3compatible
+                            ? config.s3compatible.directory
+                            : ''
+                        }
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            's3compatible',
+                            'directory',
+                            value,
+                            config.s3compatible
+                          )
+                        }
+                      />
+                      <Dropdown
+                        isRadio
+                        label={t(
+                          'settings.persistence.s3compatible_addressingstyle'
+                        )}
+                        placeholder={t(
+                          'settings.persistence.s3compatible_addressingstyle_select'
+                        )}
+                        items={[
+                          {
+                            label: t(
+                              'settings.persistence.s3compatible_addressingstyle_auto'
+                            ),
+                            value: 'auto',
+                          },
+                          {
+                            label: t(
+                              'settings.persistence.s3compatible_addressingstyle_path'
+                            ),
+                            value: 'path',
+                          },
+                          {
+                            label: t(
+                              'settings.persistence.s3compatible_addressingstyle_virtual'
+                            ),
+                            value: 'virtual',
+                          },
+                        ]}
+                        selected={[
+                          (config.s3compatible &&
+                            config.s3compatible.addressing_style) ||
+                            'auto',
+                        ]}
+                        onChange={(value) =>
+                          this.onUpdateDropdown(
+                            's3compatible',
+                            'addressing_style',
+                            value[0],
+                            config.s3compatible
+                          )
+                        }
+                      />
+                      <Input
+                        type="password"
+                        iconright="activity"
+                        label={t('settings.persistence.s3compatible_accesskey')}
+                        placeholder={t(
+                          'settings.persistence.s3compatible_description_accesskey'
+                        )}
+                        value={
+                          config.s3compatible
+                            ? config.s3compatible.access_key
+                            : ''
+                        }
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            's3compatible',
+                            'access_key',
+                            value,
+                            config.s3compatible
+                          )
+                        }
+                      />
+                      <Input
+                        type="password"
+                        iconright="activity"
+                        label={t('settings.persistence.s3compatible_secretkey')}
+                        placeholder={t(
+                          'settings.persistence.s3compatible_description_secretkey'
+                        )}
+                        value={
+                          config.s3compatible
+                            ? config.s3compatible.secret_key
+                            : ''
+                        }
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            's3compatible',
+                            'secret_key',
+                            value,
+                            config.s3compatible
                           )
                         }
                       />
