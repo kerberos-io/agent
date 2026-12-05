@@ -1411,6 +1411,10 @@ const docTemplate = `{
         "models.Region": {
             "type": "object",
             "properties": {
+                "coordinate_space": {
+                    "description": "CoordinateSpace says how the polygon coordinates are expressed:\n\"normalized\" (CoordinateSpaceNormalized) means fractions (0-1) of the\nframe width and height; empty or \"pixels\" means legacy pixels of the\nbase frame (capture.ipcamera.base_width x base_height).",
+                    "type": "string"
+                },
                 "name": {
                     "type": "string"
                 },

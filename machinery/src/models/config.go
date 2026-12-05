@@ -138,7 +138,12 @@ type RaspiCamera struct {
 type Region struct {
 	Name      string    `json:"name"`
 	Rectangle Rectangle `json:"rectangle"`
-	Polygon   []Polygon `json:"polygon"`
+	// CoordinateSpace says how the polygon coordinates are expressed:
+	// "normalized" (CoordinateSpaceNormalized) means fractions (0-1) of the
+	// frame width and height; empty or "pixels" means legacy pixels of the
+	// base frame (capture.ipcamera.base_width x base_height).
+	CoordinateSpace string    `json:"coordinate_space,omitempty"`
+	Polygon         []Polygon `json:"polygon"`
 }
 
 // Rectangle is defined by a starting point, left top (x1,y1) and end point (x2,y2).

@@ -25,6 +25,68 @@ func buildRegionPolygon(coordinates []models.Coordinate, widthRatio, heightRatio
 	return poly
 }
 
+// regionScale returns the factors that map a motion region's coordinates to
+// pixels of a cols x rows frame. A normalized region (0-1) is multiplied by the
+// frame size. A legacy region is in pixels of the base frame the editors drew
+// on, so it is scaled by frame size ÷ base size; without a known base size (or
+// frame) its coordinates are used as frame pixels.
+func regionScale(region *models.Region, cols, rows, baseWidth, baseHeight int) (float64, float64) {
+	if region.IsNormalized() {
+		return float64(cols), float64(rows)
+	}
+	if baseWidth > 0 && baseHeight > 0 && cols > 0 && rows > 0 {
+		return float64(cols) / float64(baseWidth), float64(rows) / float64(baseHeight)
+	}
+	return 1.0, 1.0
+}
+
+// buildMotionRegions converts the motion region into one polygon per region
+// in frame space (for the mask), and the same polygons as integer image pixels
+// (for the motion event's live-view overlay).
+func buildMotionRegions(region *models.Region, cols, rows, baseWidth, baseHeight int) ([]geo.Polygon, [][]map[string]int) {
+	if region == nil {
+		return nil, nil
+	}
+	widthRatio, heightRatio := regionScale(region, cols, rows, baseWidth, baseHeight)
+	var polyObjects []geo.Polygon
+	var regionPolygons [][]map[string]int
+	for _, polygon := range region.Polygon {
+		polyObjects = append(polyObjects, buildRegionPolygon(polygon.Coordinates, widthRatio, heightRatio))
+		var pts []map[string]int
+		for _, c := range polygon.Coordinates {
+			pts = append(pts, map[string]int{
+				"x": int(c.X * widthRatio),
+				"y": int(c.Y * heightRatio),
+			})
+		}
+		if len(pts) > 0 {
+			regionPolygons = append(regionPolygons, pts)
+		}
+	}
+	return polyObjects, regionPolygons
+}
+
+// buildRegionMask lists, per region, the pixel indexes (y*cols+x) of a
+// cols x rows frame that fall inside that region. Motion is evaluated
+// independently per region: pixels are NOT shared between regions, so the
+// threshold must be exceeded within a single region to trigger.
+func buildRegionMask(polyObjects []geo.Polygon, cols, rows int) ([][]int, int) {
+	coordinatesPerRegion := make([][]int, len(polyObjects))
+	total := 0
+	for y := 0; y < rows; y++ {
+		for x := 0; x < cols; x++ {
+			point := geo.NewPoint(float64(x), float64(y))
+			for idx, poly := range polyObjects {
+				if poly.Contains(point) {
+					coordinatesPerRegion[idx] = append(coordinatesPerRegion[idx], y*cols+x)
+					total++
+				}
+			}
+		}
+	}
+	return coordinatesPerRegion, total
+}
+
 func ProcessMotion(motionCursor *packets.QueueCursor, configuration *models.Configuration, communication *models.Communication, mqttClient mqtt.Client, rtspClient capture.RTSPClient) {
 
 	log.Debug("computervision.main.ProcessMotion(): start motion detection")
@@ -90,78 +152,26 @@ func ProcessMotion(motionCursor *packets.QueueCursor, configuration *models.Conf
 			}
 		}
 
-		// A user might have set the base width and height for the IPCamera.
-		// This means also the polygon coordinates are set to a specific width and height (which might be different than the actual packets
-		// received from the IPCamera). So we will resize the polygon coordinates to the base width and height.
-		baseWidthRatio := 1.0
-		baseHeightRatio := 1.0
-		baseWidth := config.Capture.IPCamera.BaseWidth
-		baseHeight := config.Capture.IPCamera.BaseHeight
-		if baseWidth > 0 && baseHeight > 0 {
-			// We'll get the first image to calculate the ratio
-			img := imageArray[0]
-			if img != nil {
-				bounds := img.Bounds()
-				rows := bounds.Dy()
-				cols := bounds.Dx()
-				baseWidthRatio = float64(cols) / float64(baseWidth)
-				baseHeightRatio = float64(rows) / float64(baseHeight)
-			}
-		}
-
-		// Calculate mask
-		var polyObjects []geo.Polygon
-		if config.Region != nil {
-			for _, polygon := range config.Region.Polygon {
-				polyObjects = append(polyObjects, buildRegionPolygon(polygon.Coordinates, baseWidthRatio, baseHeightRatio))
-			}
-		}
-
 		// Frame dimensions + the motion region polygon(s) in image space, shipped
 		// with each motion event so the live view can draw a motion-debug overlay
 		// (the boxes below + the detection region).
 		var imageCols, imageRows int
-		var regionPolygons [][]map[string]int
-		if config.Region != nil {
-			for _, polygon := range config.Region.Polygon {
-				var pts []map[string]int
-				for _, c := range polygon.Coordinates {
-					pts = append(pts, map[string]int{
-						"x": int(c.X * baseWidthRatio),
-						"y": int(c.Y * baseHeightRatio),
-					})
-				}
-				if len(pts) > 0 {
-					regionPolygons = append(regionPolygons, pts)
-				}
-			}
+		img := imageArray[0]
+		if img != nil {
+			bounds := img.Bounds()
+			imageRows = bounds.Dy()
+			imageCols = bounds.Dx()
 		}
 
-		img := imageArray[0]
+		// Scale the region to the decoded frame: normalized coordinates by the
+		// frame size, legacy (base-frame pixel) coordinates by frame ÷ base size.
+		polyObjects, regionPolygons := buildMotionRegions(config.Region, imageCols, imageRows,
+			config.Capture.IPCamera.BaseWidth, config.Capture.IPCamera.BaseHeight)
+
 		var coordinatesPerRegion [][]int
 		totalCoordinates := 0
 		if img != nil {
-			bounds := img.Bounds()
-			rows := bounds.Dy()
-			cols := bounds.Dx()
-			imageCols = cols
-			imageRows = rows
-
-			// Build a SEPARATE coordinate list per region. Motion is evaluated
-			// independently per region: pixels are NOT shared between regions, so
-			// the threshold must be exceeded within a single region to trigger.
-			coordinatesPerRegion = make([][]int, len(polyObjects))
-			for y := 0; y < rows; y++ {
-				for x := 0; x < cols; x++ {
-					point := geo.NewPoint(float64(x), float64(y))
-					for idx, poly := range polyObjects {
-						if poly.Contains(point) {
-							coordinatesPerRegion[idx] = append(coordinatesPerRegion[idx], y*cols+x)
-							totalCoordinates++
-						}
-					}
-				}
-			}
+			coordinatesPerRegion, totalCoordinates = buildRegionMask(polyObjects, imageCols, imageRows)
 		}
 
 		// If no region is set, we'll skip the motion detection
