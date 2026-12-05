@@ -1051,6 +1051,9 @@ const docTemplate = `{
                 "min_free_space": {
                     "type": "integer"
                 },
+                "minio": {
+                    "$ref": "#/definitions/models.MinIO"
+                },
                 "mqtt_password": {
                     "type": "string"
                 },
@@ -1315,6 +1318,29 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "uri": {
+                    "type": "string"
+                }
+            }
+        },
+        "models.MinIO": {
+            "type": "object",
+            "properties": {
+                "access_key": {
+                    "type": "string"
+                },
+                "bucket": {
+                    "type": "string"
+                },
+                "directory": {
+                    "type": "string"
+                },
+                "endpoint": {
+                    "type": "string"
+                },
+                "region": {
+                    "type": "string"
+                },
+                "secret_key": {
                     "type": "string"
                 }
             }

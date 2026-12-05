@@ -161,6 +161,12 @@ func OpenConfig(configDirectory string, configuration *models.Configuration) {
 		conjungo.Merge(&s3, configuration.CustomConfig.S3, opts)
 		configuration.Config.S3 = &s3
 
+		// Merge MinIO settings
+		var minio models.MinIO
+		conjungo.Merge(&minio, configuration.GlobalConfig.MinIO, opts)
+		conjungo.Merge(&minio, configuration.CustomConfig.MinIO, opts)
+		configuration.Config.MinIO = &minio
+
 		// Merge Encryption settings
 		var encryption models.Encryption
 		conjungo.Merge(&encryption, configuration.GlobalConfig.Encryption, opts)
@@ -303,6 +309,9 @@ func initConfigPointers(config *models.Config) {
 	if config.Dropbox == nil {
 		config.Dropbox = &models.Dropbox{}
 	}
+	if config.MinIO == nil {
+		config.MinIO = &models.MinIO{}
+	}
 	if config.Region == nil {
 		config.Region = &models.Region{}
 	}
@@ -360,6 +369,9 @@ func applyAgentEnvVars(configuration *models.Configuration, prefix string, apply
 	// Initialize the configuration for some new fields.
 	if configuration.Config.KStorageSecondary == nil {
 		configuration.Config.KStorageSecondary = &models.KStorage{}
+	}
+	if configuration.Config.MinIO == nil {
+		configuration.Config.MinIO = &models.MinIO{}
 	}
 
 	for _, env := range environmentVariables {
@@ -670,6 +682,26 @@ func applyAgentEnvVars(configuration *models.Configuration, prefix string, apply
 				break
 			case "AGENT_DROPBOX_DIRECTORY":
 				configuration.Config.Dropbox.Directory = value
+				break
+
+			/* When storing in MinIO or another S3-compatible storage */
+			case "AGENT_MINIO_ENDPOINT":
+				configuration.Config.MinIO.Endpoint = value
+				break
+			case "AGENT_MINIO_REGION":
+				configuration.Config.MinIO.Region = value
+				break
+			case "AGENT_MINIO_BUCKET":
+				configuration.Config.MinIO.Bucket = value
+				break
+			case "AGENT_MINIO_ACCESS_KEY":
+				configuration.Config.MinIO.AccessKey = value
+				break
+			case "AGENT_MINIO_SECRET_KEY":
+				configuration.Config.MinIO.SecretKey = value
+				break
+			case "AGENT_MINIO_DIRECTORY":
+				configuration.Config.MinIO.Directory = value
 				break
 
 			/* When encryption is enabled */

@@ -171,3 +171,75 @@ describe('Settings liveview lifecycle', () => {
     });
   });
 });
+
+describe('Settings persistence', () => {
+  it('edits the MinIO persistence settings under config.minio', () => {
+    const findElements = (node, predicate, found = []) => {
+      if (Array.isArray(node)) {
+        node.forEach((child) => findElements(child, predicate, found));
+      } else if (node && typeof node === 'object' && node.props) {
+        if (predicate(node)) {
+          found.push(node);
+        }
+        findElements(node.props.children, predicate, found);
+      }
+      return found;
+    };
+    const props = {
+      t: (value) => value,
+      config: {
+        config: {
+          offline: 'false',
+          region: {
+            polygon: [],
+          },
+          cloud: 'minio',
+          minio: { endpoint: 'https://minio.example.com:9000' },
+        },
+      },
+      dispatchUpdateConfig: vi.fn(),
+    };
+    const settings = new Settings(props);
+    settings.props = props;
+    settings.state = {
+      ...settings.state,
+      selectedTab: 'persistence',
+    };
+
+    expect(settings.storageTypes).toContainEqual({
+      label: 'MinIO (S3 compatible)',
+      value: 'minio',
+    });
+    const inputs = findElements(
+      settings.render(),
+      (element) =>
+        typeof element.props.label === 'string' &&
+        element.props.label.startsWith('settings.persistence.minio_')
+    );
+    expect(inputs.map((input) => input.props.label)).toEqual([
+      'settings.persistence.minio_endpoint',
+      'settings.persistence.minio_region',
+      'settings.persistence.minio_bucket',
+      'settings.persistence.minio_directory',
+      'settings.persistence.minio_accesskey',
+      'settings.persistence.minio_secretkey',
+    ]);
+    expect(inputs[0].props.value).toBe('https://minio.example.com:9000');
+
+    const fields = [
+      'endpoint',
+      'region',
+      'bucket',
+      'directory',
+      'access_key',
+      'secret_key',
+    ];
+    inputs.forEach((input, index) => {
+      input.props.onChange({ target: { value: `value-${index}` } });
+      expect(props.dispatchUpdateConfig).toHaveBeenLastCalledWith('minio', {
+        endpoint: 'https://minio.example.com:9000',
+        [fields[index]]: `value-${index}`,
+      });
+    });
+  });
+});

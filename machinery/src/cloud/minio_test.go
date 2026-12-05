@@ -1,0 +1,497 @@
+package cloud
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/kerberos-io/agent/machinery/src/models"
+)
+
+type fakeS3Request struct {
+	method string
+	path   string
+	query  string
+	header http.Header
+	body   []byte
+}
+
+// newFakeS3 starts an S3 API stand-in that records every request and answers
+// with the given status and body. When useTLS is set it serves HTTPS with a
+// self-signed certificate.
+func newFakeS3(t *testing.T, useTLS bool, status int, responseBody string) (*httptest.Server, func() []fakeS3Request) {
+	t.Helper()
+	var mu sync.Mutex
+	var requests []fakeS3Request
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, fakeS3Request{
+			method: r.Method,
+			path:   r.URL.Path,
+			query:  r.URL.RawQuery,
+			header: r.Header.Clone(),
+			body:   body,
+		})
+		mu.Unlock()
+		if r.Method == http.MethodGet && r.URL.Query().Has("location") {
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = io.WriteString(w, `<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">eu-west-1</LocationConstraint>`)
+			return
+		}
+		if status == http.StatusOK {
+			w.Header().Set("ETag", `"0123456789abcdef"`)
+		} else {
+			w.Header().Set("Content-Type", "application/xml")
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, responseBody)
+	})
+	var server *httptest.Server
+	if useTLS {
+		server = httptest.NewTLSServer(handler)
+	} else {
+		server = httptest.NewServer(handler)
+	}
+	t.Cleanup(server.Close)
+	return server, func() []fakeS3Request {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]fakeS3Request(nil), requests...)
+	}
+}
+
+func s3ErrorBody(code, message string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?><Error><Code>` + code + `</Code><Message>` + message + `</Message><RequestId>1</RequestId></Error>`
+}
+
+func testMinIO(endpoint string) *models.MinIO {
+	return &models.MinIO{
+		Endpoint:  endpoint,
+		Region:    "us-east-1",
+		Bucket:    "recordings",
+		AccessKey: "minio-access",
+		SecretKey: "minio-secret",
+		Directory: "/site-1/",
+	}
+}
+
+func withRecordingCheckpoint(t *testing.T, fileName string, metadata models.RecordingUploadMetadata) {
+	t.Helper()
+	payload, err := json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withQueuedRecordingFPS(t, fileName, string(payload))
+}
+
+func TestMinIOEndpoint(t *testing.T) {
+	tests := []struct {
+		endpoint string
+		host     string
+		secure   bool
+		valid    bool
+	}{
+		{"https://minio.example.com:9000", "minio.example.com:9000", true, true},
+		{"http://192.168.1.10:9000/", "192.168.1.10:9000", false, true},
+		{" https://s3.eu-central-1.wasabisys.com ", "s3.eu-central-1.wasabisys.com", true, true},
+		{"http://[::1]:9000", "[::1]:9000", false, true},
+		{"minio.example.com:9000", "", false, false},
+		{"192.168.1.10:9000", "", false, false},
+		{"ftp://minio.example.com", "", false, false},
+		{"https://minio.example.com/recordings", "", false, false},
+		{"https://minio.example.com/?versioning", "", false, false},
+		{"https://user:password@minio.example.com", "", false, false},
+		{"https://", "", false, false},
+		{"", "", false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.endpoint, func(t *testing.T) {
+			host, secure, err := minioEndpoint(tt.endpoint)
+			if !tt.valid {
+				if err == nil {
+					t.Fatalf("minioEndpoint(%q) = %q, %v, want an error", tt.endpoint, host, secure)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("minioEndpoint(%q) error = %v", tt.endpoint, err)
+			}
+			if host != tt.host || secure != tt.secure {
+				t.Fatalf("minioEndpoint(%q) = %q, %v, want %q, %v", tt.endpoint, host, secure, tt.host, tt.secure)
+			}
+		})
+	}
+}
+
+func TestMinIORecordingObjectName(t *testing.T) {
+	// Just before midnight UTC, so a local-time date would differ in most zones.
+	recorded := time.Date(2026, time.January, 2, 23, 59, 59, 123000000, time.UTC).UnixMilli()
+	file := "2026/01/02/" + strconv.FormatInt(recorded, 10) + "-camera-key.mp4"
+	tests := []struct {
+		directory string
+		want      string
+	}{
+		{"", file},
+		{"/", file},
+		{"recordings", "recordings/" + file},
+		{"/recordings/", "recordings/" + file},
+		{" site-1/camera-1 ", "site-1/camera-1/" + file},
+		{"a//b/./c", "a/b/c/" + file},
+		{"../../escape", "escape/" + file},
+	}
+	for _, tt := range tests {
+		if got := minioRecordingObjectName(tt.directory, "camera-key", recorded); got != tt.want {
+			t.Errorf("minioRecordingObjectName(%q) = %q, want %q", tt.directory, got, tt.want)
+		}
+	}
+}
+
+func TestValidateMinIOSettings(t *testing.T) {
+	valid := *testMinIO("https://minio.example.com")
+	tests := []struct {
+		name     string
+		settings *models.MinIO
+		want     string
+	}{
+		{"nil", nil, "no settings"},
+		{"endpoint", &models.MinIO{Bucket: "recordings", AccessKey: "a", SecretKey: "s"}, "endpoint is missing"},
+		{"invalid endpoint", &models.MinIO{Endpoint: "minio:9000", Bucket: "recordings", AccessKey: "a", SecretKey: "s"}, "endpoint must be a URL"},
+		{"bucket", &models.MinIO{Endpoint: valid.Endpoint, AccessKey: "a", SecretKey: "s"}, "bucket is missing"},
+		{"invalid bucket", &models.MinIO{Endpoint: valid.Endpoint, Bucket: "recordings/front-door", AccessKey: "a", SecretKey: "s"}, "bucket name is invalid"},
+		{"access key", &models.MinIO{Endpoint: valid.Endpoint, Bucket: "recordings", SecretKey: "s"}, "access key"},
+		{"secret key", &models.MinIO{Endpoint: valid.Endpoint, Bucket: "recordings", AccessKey: "a"}, "secret key"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateMinIOSettings(tt.settings)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("validateMinIOSettings() error = %v, want it to mention %q", err, tt.want)
+			}
+		})
+	}
+	if err := validateMinIOSettings(&valid); err != nil {
+		t.Fatalf("validateMinIOSettings(valid) error = %v", err)
+	}
+}
+
+func TestUploadMinIOPutsRecordingWithMetadata(t *testing.T) {
+	const fileName = "1767355200123-checkpoint-key.mp4"
+	payload := []byte("recording payload")
+	withRecording(t, fileName, payload)
+	withRecordingCheckpoint(t, fileName, models.RecordingUploadMetadata{
+		FileName:          fileName,
+		DeviceKey:         "checkpoint-key",
+		Timestamp:         1767355200123,
+		Duration:          20452,
+		FPS:               29.97,
+		Encrypted:         true,
+		DeviceName:        "front-door",
+		RegionCoordinates: "1-2-3-4",
+		NumberOfChanges:   "57",
+	})
+	server, requests := newFakeS3(t, false, http.StatusOK, "")
+
+	configuration := &models.Configuration{Config: models.Config{
+		Key:   "config-key",
+		Name:  "camera",
+		Cloud: "minio",
+		MinIO: testMinIO(server.URL),
+	}}
+	uploaded, configured, err := UploadMinIO(configuration, fileName)
+	if err != nil || !uploaded || !configured {
+		t.Fatalf("UploadMinIO() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
+	}
+
+	got := requests()
+	if len(got) != 1 {
+		t.Fatalf("got %d requests, want 1 PUT", len(got))
+	}
+	request := got[0]
+	if request.method != http.MethodPut {
+		t.Fatalf("method = %s, want PUT", request.method)
+	}
+	if want := "/recordings/site-1/2026/01/02/1767355200123-checkpoint-key.mp4"; request.path != want {
+		t.Fatalf("path = %q, want %q", request.path, want)
+	}
+	// Over plain HTTP the payload is signed chunk by chunk.
+	if !bytes.Contains(request.body, payload) {
+		t.Fatalf("body %q does not contain the recording", request.body)
+	}
+	if got := request.header.Get("X-Amz-Decoded-Content-Length"); got != strconv.Itoa(len(payload)) {
+		t.Fatalf("decoded content length = %q, want %d", got, len(payload))
+	}
+	for header, want := range map[string]string{
+		"Content-Type":                       "video/mp4",
+		"X-Amz-Meta-Productid":               "checkpoint-key",
+		"X-Amz-Meta-Event-Timestamp":         "1767355200",
+		"X-Amz-Meta-Event-Microseconds":      "123000",
+		"X-Amz-Meta-Event-Instancename":      "front-door",
+		"X-Amz-Meta-Event-Regioncoordinates": "1-2-3-4",
+		"X-Amz-Meta-Event-Numberofchanges":   "57",
+		"X-Amz-Meta-Duration":                "20452",
+		"X-Amz-Meta-Fps":                     "29.97",
+		"X-Amz-Meta-Encrypted":               "true",
+	} {
+		if got := request.header.Get(header); got != want {
+			t.Errorf("%s = %q, want %q", header, got, want)
+		}
+	}
+	// Hub-specific metadata is not sent to third-party storage.
+	for _, header := range []string{"X-Amz-Meta-Publickey", "X-Amz-Meta-Uploadtime"} {
+		if got := request.header.Get(header); got != "" {
+			t.Errorf("%s = %q, want it unset", header, got)
+		}
+	}
+	authorization := request.header.Get("Authorization")
+	if !strings.Contains(authorization, "Credential=minio-access/") || !strings.Contains(authorization, "/us-east-1/s3/aws4_request") {
+		t.Fatalf("Authorization = %q, want a SigV4 signature for minio-access in us-east-1", authorization)
+	}
+	if strings.Contains(authorization, "minio-secret") {
+		t.Fatal("the secret key was sent in the Authorization header")
+	}
+}
+
+func TestUploadMinIOFindsDatedRecordingAndLooksUpRegion(t *testing.T) {
+	const fileName = "1767355200123-checkpoint-key.mp4"
+	payload := []byte("dated recording")
+	withRecording(t, "placeholder.mp4", nil)
+	datedPath := filepath.Join("data", "recordings", "2026", "01", "02", fileName)
+	if err := os.MkdirAll(filepath.Dir(datedPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(datedPath, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	withRecordingCheckpoint(t, fileName, models.RecordingUploadMetadata{
+		FileName:  fileName,
+		DeviceKey: "checkpoint-key",
+		Timestamp: 1767355200123,
+	})
+	server, requests := newFakeS3(t, false, http.StatusOK, "")
+
+	settings := testMinIO(server.URL)
+	settings.Region = ""
+	settings.Directory = ""
+	settings.Bucket = " recordings "
+	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "minio", MinIO: settings}}
+	uploaded, configured, err := UploadMinIO(configuration, fileName)
+	if err != nil || !uploaded || !configured {
+		t.Fatalf("UploadMinIO() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
+	}
+
+	got := requests()
+	if len(got) != 2 {
+		t.Fatalf("got %d requests, want a bucket location lookup and a PUT", len(got))
+	}
+	if got[0].method != http.MethodGet || got[0].path != "/recordings/" || got[0].query != "location=" {
+		t.Fatalf("first request = %s %s?%s, want the bucket location lookup", got[0].method, got[0].path, got[0].query)
+	}
+	put := got[1]
+	if want := "/recordings/2026/01/02/1767355200123-checkpoint-key.mp4"; put.method != http.MethodPut || put.path != want {
+		t.Fatalf("upload = %s %s, want PUT %s", put.method, put.path, want)
+	}
+	if !strings.Contains(put.header.Get("Authorization"), "/eu-west-1/s3/aws4_request") {
+		t.Fatalf("Authorization = %q, want the region returned by the bucket", put.header.Get("Authorization"))
+	}
+	if !bytes.Contains(put.body, payload) {
+		t.Fatalf("body %q does not contain the recording", put.body)
+	}
+}
+
+func TestUploadMinIOOverTLSWithInsecureSkipVerify(t *testing.T) {
+	t.Setenv("AGENT_TLS_INSECURE", "true")
+	const fileName = "1767355200123-checkpoint-key.mp4"
+	payload := []byte("tls recording")
+	withRecording(t, fileName, payload)
+	withRecordingCheckpoint(t, fileName, models.RecordingUploadMetadata{
+		FileName:  fileName,
+		DeviceKey: "checkpoint-key",
+		Timestamp: 1767355200123,
+	})
+	server, requests := newFakeS3(t, true, http.StatusOK, "")
+
+	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "minio", MinIO: testMinIO(server.URL)}}
+	uploaded, configured, err := UploadMinIO(configuration, fileName)
+	if err != nil || !uploaded || !configured {
+		t.Fatalf("UploadMinIO() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
+	}
+	got := requests()
+	if len(got) != 1 {
+		t.Fatalf("got %d requests, want 1", len(got))
+	}
+	// Over HTTPS the body is sent as is.
+	if !bytes.Equal(got[0].body, payload) {
+		t.Fatalf("body = %q, want %q", got[0].body, payload)
+	}
+}
+
+func TestUploadMinIOKeepsRecordingQueuedWhenUploadFails(t *testing.T) {
+	const fileName = "1767355200123-checkpoint-key.mp4"
+	withRecording(t, fileName, []byte("recording"))
+	withRecordingCheckpoint(t, fileName, models.RecordingUploadMetadata{
+		FileName:  fileName,
+		DeviceKey: "checkpoint-key",
+		Timestamp: 1767355200123,
+	})
+	server, _ := newFakeS3(t, false, http.StatusForbidden, s3ErrorBody("AccessDenied", "Access Denied."))
+
+	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "minio", MinIO: testMinIO(server.URL)}}
+	uploaded, configured, err := UploadMinIO(configuration, fileName)
+	if uploaded || !configured || err == nil {
+		t.Fatalf("UploadMinIO() = %v, %v, %v, want false, true and an error", uploaded, configured, err)
+	}
+	if !strings.Contains(err.Error(), "Access Denied") {
+		t.Fatalf("error = %v, want the storage error", err)
+	}
+}
+
+func TestUploadMinIODropsRecordingWithoutSettingsOrFile(t *testing.T) {
+	const fileName = "1767355200123-checkpoint-key.mp4"
+	server, requests := newFakeS3(t, false, http.StatusOK, "")
+
+	t.Run("not configured", func(t *testing.T) {
+		withRecording(t, fileName, []byte("recording"))
+		settings := testMinIO(server.URL)
+		settings.Bucket = ""
+		configuration := &models.Configuration{Config: models.Config{Cloud: "minio", MinIO: settings}}
+		uploaded, configured, err := UploadMinIO(configuration, fileName)
+		if uploaded || configured || err == nil {
+			t.Fatalf("UploadMinIO() = %v, %v, %v, want false, false and an error", uploaded, configured, err)
+		}
+	})
+
+	t.Run("no settings", func(t *testing.T) {
+		withRecording(t, fileName, []byte("recording"))
+		configuration := &models.Configuration{Config: models.Config{Cloud: "minio"}}
+		uploaded, configured, err := UploadMinIO(configuration, fileName)
+		if uploaded || configured || err == nil {
+			t.Fatalf("UploadMinIO() = %v, %v, %v, want false, false and an error", uploaded, configured, err)
+		}
+	})
+
+	t.Run("recording removed", func(t *testing.T) {
+		withRecording(t, "other.mp4", []byte("recording"))
+		configuration := &models.Configuration{Config: models.Config{Cloud: "minio", MinIO: testMinIO(server.URL)}}
+		uploaded, configured, err := UploadMinIO(configuration, fileName)
+		if uploaded || configured || err != nil {
+			t.Fatalf("UploadMinIO() = %v, %v, %v, want false, false, nil", uploaded, configured, err)
+		}
+	})
+
+	t.Run("empty recording", func(t *testing.T) {
+		withRecording(t, fileName, nil)
+		configuration := &models.Configuration{Config: models.Config{Cloud: "minio", MinIO: testMinIO(server.URL)}}
+		uploaded, configured, err := UploadMinIO(configuration, fileName)
+		if uploaded || configured || err != nil {
+			t.Fatalf("UploadMinIO() = %v, %v, %v, want false, false, nil", uploaded, configured, err)
+		}
+	})
+
+	if got := requests(); len(got) != 0 {
+		t.Fatalf("got %d requests, want none", len(got))
+	}
+}
+
+func verifyMinIOPersistence(t *testing.T, settings *models.MinIO, savedEndpoint string) *httptest.ResponseRecorder {
+	t.Helper()
+	payload, err := json.Marshal(models.Config{Cloud: "minio", Name: "front-door", MinIO: settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/persistence/verify", bytes.NewReader(payload))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	VerifyPersistence(ctx, t.TempDir(), "", "", savedEndpoint)
+	return recorder
+}
+
+func TestVerifyPersistenceMinIOUploadsTestRecording(t *testing.T) {
+	server, requests := newFakeS3(t, false, http.StatusOK, "")
+
+	recorder := verifyMinIOPersistence(t, testMinIO(server.URL), server.URL+"/")
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	got := requests()
+	if len(got) != 1 {
+		t.Fatalf("got %d requests, want 1 PUT", len(got))
+	}
+	if want := "/recordings/site-1/kerberos-agent-test.mp4"; got[0].method != http.MethodPut || got[0].path != want {
+		t.Fatalf("request = %s %s, want PUT %s", got[0].method, got[0].path, want)
+	}
+	if got := got[0].header.Get("X-Amz-Decoded-Content-Length"); got != strconv.Itoa(len(TestFile)) {
+		t.Fatalf("decoded content length = %q, want %d", got, len(TestFile))
+	}
+}
+
+func TestVerifyPersistenceMinIORejectsUnsavedEndpoint(t *testing.T) {
+	server, requests := newFakeS3(t, false, http.StatusOK, "")
+
+	for name, saved := range map[string]string{
+		"nothing saved":     "",
+		"different address": "https://saved-minio.example.com",
+	} {
+		t.Run(name, func(t *testing.T) {
+			recorder := verifyMinIOPersistence(t, testMinIO(server.URL), saved)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", recorder.Code)
+			}
+			if !strings.Contains(recorder.Body.String(), "MinIO URI") {
+				t.Fatalf("body = %s, want it to ask to save the MinIO URI", recorder.Body.String())
+			}
+		})
+	}
+	if got := requests(); len(got) != 0 {
+		t.Fatalf("got %d requests to an endpoint that was not saved, want none", len(got))
+	}
+}
+
+func TestVerifyPersistenceMinIOReportsErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		code   string
+		want   string
+	}{
+		{"missing bucket", http.StatusNotFound, "NoSuchBucket", "The bucket recordings does not exist"},
+		{"wrong credentials", http.StatusForbidden, "SignatureDoesNotMatch", "uploading a test recording"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server, _ := newFakeS3(t, false, tt.status, s3ErrorBody(tt.code, "rejected"))
+			recorder := verifyMinIOPersistence(t, testMinIO(server.URL), server.URL)
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", recorder.Code)
+			}
+			if !strings.Contains(recorder.Body.String(), tt.want) {
+				t.Fatalf("body = %s, want it to contain %q", recorder.Body.String(), tt.want)
+			}
+			if strings.Contains(recorder.Body.String(), "minio-secret") {
+				t.Fatal("the secret key is in the response")
+			}
+		})
+	}
+
+	t.Run("incomplete settings", func(t *testing.T) {
+		settings := testMinIO("https://minio.example.com")
+		settings.SecretKey = ""
+		recorder := verifyMinIOPersistence(t, settings, settings.Endpoint)
+		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "secret key") {
+			t.Fatalf("status = %d, body = %s, want 400 naming the secret key", recorder.Code, recorder.Body.String())
+		}
+	})
+}

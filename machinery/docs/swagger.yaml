@@ -209,6 +209,8 @@ definitions:
         type: integer
       min_free_space:
         type: integer
+      minio:
+        $ref: '#/definitions/models.MinIO'
       mqtt_password:
         type: string
       mqtt_username:
@@ -387,6 +389,21 @@ definitions:
       timeout:
         type: integer
       uri:
+        type: string
+    type: object
+  models.MinIO:
+    properties:
+      access_key:
+        type: string
+      bucket:
+        type: string
+      directory:
+        type: string
+      endpoint:
+        type: string
+      region:
+        type: string
+      secret_key:
         type: string
     type: object
   models.OnvifCredentials:

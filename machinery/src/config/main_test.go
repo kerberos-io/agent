@@ -117,6 +117,53 @@ func TestApplyAgentEnvVarsRTSPTransport(t *testing.T) {
 	}
 }
 
+func TestApplyAgentEnvVarsMinIO(t *testing.T) {
+	t.Setenv("AGENT_MINIO_ENDPOINT", "https://minio.example.com:9000")
+	t.Setenv("AGENT_MINIO_REGION", "eu-west-1")
+	t.Setenv("AGENT_MINIO_BUCKET", "recordings")
+	t.Setenv("AGENT_MINIO_ACCESS_KEY", "access")
+	t.Setenv("AGENT_MINIO_SECRET_KEY", "secret")
+	t.Setenv("AGENT_MINIO_DIRECTORY", "site-1")
+	// Factory deployments do not call initConfigPointers, so the MinIO
+	// settings must be created when they are first set.
+	configuration := &models.Configuration{}
+
+	applyAgentEnvVars(configuration, "", false)
+
+	want := models.MinIO{
+		Endpoint:  "https://minio.example.com:9000",
+		Region:    "eu-west-1",
+		Bucket:    "recordings",
+		AccessKey: "access",
+		SecretKey: "secret",
+		Directory: "site-1",
+	}
+	if configuration.Config.MinIO == nil || *configuration.Config.MinIO != want {
+		t.Fatalf("MinIO = %+v, want %+v", configuration.Config.MinIO, want)
+	}
+}
+
+func TestOverrideWithEnvironmentVariablesLayersMinIO(t *testing.T) {
+	clearAgentEnv(t)
+	t.Setenv("GLOBAL_AGENT_CLOUD", "minio")
+	t.Setenv("GLOBAL_AGENT_MINIO_ENDPOINT", "https://minio.example.com")
+	t.Setenv("GLOBAL_AGENT_MINIO_BUCKET", "shared")
+	t.Setenv("AGENT_MINIO_BUCKET", "front-door")
+	configuration := &models.Configuration{}
+
+	OverrideWithEnvironmentVariables(configuration)
+
+	if got := configuration.Config.MinIO; got.Endpoint != "https://minio.example.com" || got.Bucket != "front-door" || configuration.Config.Cloud != "minio" {
+		t.Fatalf("effective MinIO = %+v (cloud %q), want the global endpoint and the per-agent bucket", got, configuration.Config.Cloud)
+	}
+	if got := configuration.GlobalConfig.MinIO; got.Endpoint != "https://minio.example.com" || got.Bucket != "shared" {
+		t.Fatalf("global MinIO = %+v", got)
+	}
+	if got := configuration.CustomConfig.MinIO; got.Endpoint != "" || got.Bucket != "front-door" {
+		t.Fatalf("custom MinIO = %+v, want only the per-agent bucket", got)
+	}
+}
+
 func intPointer(value int) *int {
 	return &value
 }

@@ -371,7 +371,7 @@ Notes:
 | `AGENT_TURN_URI`                            | When using WebRTC, you'll need to provide a TURN server.                                        | "turn:turn-fra1.kerberos.io:3478"|
 | `AGENT_TURN_USERNAME`                       | TURN username used for WebRTC.                                                                  | "username1"                    |
 | `AGENT_TURN_PASSWORD`                       | TURN password used for WebRTC.                                                                  | "password1"                    |
-| `AGENT_CLOUD`                               | Store recordings in Kerberos Hub (s3), Kerberos Vault (kstorage), or Dropbox (dropbox).         | "s3"                           |
+| `AGENT_CLOUD`                               | Store recordings in Kerberos Hub (s3), Kerberos Vault (kstorage), Dropbox (dropbox), or MinIO and other S3-compatible storage (minio). | "s3"                           |
 | `AGENT_HUB_ENCRYPTION`                      | Turning on/off encryption of traffic from your Kerberos Agent to Kerberos Hub.                  | "true"                         |
 | `AGENT_HUB_URI`                             | The Kerberos Hub API, defaults to our Kerberos Hub SAAS.                                        | "https://api.hub.domain.com"   |
 | `AGENT_HUB_KEY`                             | The access key linked to your account in Kerberos Hub.                                          | ""                             |
@@ -393,6 +393,12 @@ Notes:
 | `AGENT_KERBEROSVAULT_SECONDARY_CUSTOM_HEADERS` | JSON object of custom upload headers for the secondary Vault.                                | `{"site_id":"site-1"}`         |
 | `AGENT_DROPBOX_ACCESS_TOKEN`                | The Access Token from your Dropbox app, that is used to leverage the Dropbox SDK.               | ""                             |
 | `AGENT_DROPBOX_DIRECTORY`                   | The directory, in Dropbox, where the recordings will be stored.                                 | ""                             |
+| `AGENT_MINIO_ENDPOINT`                      | URL of the MinIO or S3-compatible API, with scheme and port, e.g. `https://minio.example.com:9000`. | ""                             |
+| `AGENT_MINIO_REGION`                        | Region of the bucket. When empty, the region is looked up from the bucket.                      | ""                             |
+| `AGENT_MINIO_BUCKET`                        | The existing bucket where the recordings will be stored.                                        | ""                             |
+| `AGENT_MINIO_ACCESS_KEY`                    | The access key of the MinIO or S3 account.                                                      | ""                             |
+| `AGENT_MINIO_SECRET_KEY`                    | The secret key of the MinIO or S3 account.                                                      | ""                             |
+| `AGENT_MINIO_DIRECTORY`                     | The directory (key prefix) in the bucket where the recordings will be stored.                   | ""                             |
 | `AGENT_ENCRYPTION`                          | Enable 'true' or disable 'false' end-to-end encryption for MQTT messages.                       | "false"                        |
 | `AGENT_ENCRYPTION_RECORDINGS`               | Enable 'true' or disable 'false' end-to-end encryption for recordings.                          | "false"                        |
 | `AGENT_ENCRYPTION_FINGERPRINT`              | The fingerprint of the keypair (public/private keys), so you know which one to use.             | ""                             |
@@ -527,6 +533,48 @@ upload once the value is corrected. Header names reach Vault unchanged, but
 proxies may normalise their casing. If Vault redirects an upload to another
 host, the Agent removes the custom headers and Vault credentials before
 following the redirect.
+
+### MinIO and S3-compatible storage
+
+Set `AGENT_CLOUD=minio`, or select **MinIO (S3 compatible)** under
+**Settings → Persistence** in the Agent UI, to upload recordings to a bucket on
+[MinIO](https://min.io) or on any other storage with an S3-compatible API, such
+as Ceph, Garage, Wasabi, Backblaze B2 or Cloudflare R2.
+
+```bash
+docker run -p 80:80 --name mycamera \
+  -e AGENT_CLOUD=minio \
+  -e AGENT_MINIO_ENDPOINT=https://minio.example.com:9000 \
+  -e AGENT_MINIO_BUCKET=recordings \
+  -e AGENT_MINIO_ACCESS_KEY=xxx \
+  -e AGENT_MINIO_SECRET_KEY=xxx \
+  -e AGENT_MINIO_DIRECTORY=front-door \
+  -d --restart=always kerberos/agent:latest
+```
+
+- `AGENT_MINIO_ENDPOINT` is the URL of the S3 API: `http://` or `https://`,
+  the host and the port, without a path or bucket name.
+- The bucket must already exist. The access key only needs permission to put
+  objects (`s3:PutObject`) in the bucket. When `AGENT_MINIO_REGION` is empty,
+  the Agent asks the bucket for its region and uses `us-east-1` if that is not
+  allowed.
+- Recordings are stored as
+  `<directory>/yyyy/mm/dd/<timestamp>-<deviceKey>.mp4`, the same layout as the
+  other uploaders (see [Recording file structure](README-FILE-STRUCTURE.md)).
+  The recording details are stored as object metadata (`x-amz-meta-*`):
+  `productid` (device key), `event-timestamp`, `event-microseconds`,
+  `duration`, `fps`, `encrypted`, `event-instancename`,
+  `event-regioncoordinates` and `event-numberofchanges`.
+- **Verify Connection** uploads a short test video,
+  `<directory>/kerberos-agent-test.mp4`. Save the endpoint first: like the
+  Kerberos Vault check, the verification only contacts the saved endpoint.
+- If an upload fails, the recording stays queued and is retried. Successful
+  uploads follow `AGENT_REMOVE_AFTER_UPLOAD`. As with Kerberos Vault, while the
+  settings are incomplete or invalid the Agent logs an error and removes
+  recordings from the upload queue; they stay on disk.
+- For an `https://` endpoint with a self-signed certificate,
+  `AGENT_TLS_INSECURE=true` disables certificate verification. Use this only
+  when the certificate cannot be trusted otherwise.
 
 
 ## Encryption

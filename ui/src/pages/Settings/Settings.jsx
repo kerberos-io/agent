@@ -47,6 +47,8 @@ export class Settings extends React.Component {
 
   DROPBOX = 'dropbox';
 
+  MINIO = 'minio';
+
   constructor() {
     super();
     this.state = {
@@ -92,6 +94,10 @@ export class Settings extends React.Component {
         label: 'Dropbox',
         value: this.DROPBOX,
       },
+      {
+        label: 'MinIO (S3 compatible)',
+        value: this.MINIO,
+      },
     ];
 
     this.tags = {
@@ -113,6 +119,7 @@ export class Settings extends React.Component {
         'gcp',
         'aws',
         'minio',
+        's3',
         'dropbox',
       ],
     };
@@ -2726,6 +2733,108 @@ export class Settings extends React.Component {
                             'access_token',
                             value,
                             config.dropbox
+                          )
+                        }
+                      />
+                    </>
+                  )}
+                  {config.cloud === this.MINIO && (
+                    <>
+                      <Input
+                        noPadding
+                        label={t('settings.persistence.minio_endpoint')}
+                        placeholder={t(
+                          'settings.persistence.minio_description_endpoint'
+                        )}
+                        value={config.minio ? config.minio.endpoint : ''}
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            'minio',
+                            'endpoint',
+                            value,
+                            config.minio
+                          )
+                        }
+                      />
+                      <Input
+                        noPadding
+                        label={t('settings.persistence.minio_region')}
+                        placeholder={t(
+                          'settings.persistence.minio_description_region'
+                        )}
+                        value={config.minio ? config.minio.region : ''}
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            'minio',
+                            'region',
+                            value,
+                            config.minio
+                          )
+                        }
+                      />
+                      <Input
+                        noPadding
+                        label={t('settings.persistence.minio_bucket')}
+                        placeholder={t(
+                          'settings.persistence.minio_description_bucket'
+                        )}
+                        value={config.minio ? config.minio.bucket : ''}
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            'minio',
+                            'bucket',
+                            value,
+                            config.minio
+                          )
+                        }
+                      />
+                      <Input
+                        noPadding
+                        label={t('settings.persistence.minio_directory')}
+                        placeholder={t(
+                          'settings.persistence.minio_description_directory'
+                        )}
+                        value={config.minio ? config.minio.directory : ''}
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            'minio',
+                            'directory',
+                            value,
+                            config.minio
+                          )
+                        }
+                      />
+                      <Input
+                        type="password"
+                        iconright="activity"
+                        label={t('settings.persistence.minio_accesskey')}
+                        placeholder={t(
+                          'settings.persistence.minio_description_accesskey'
+                        )}
+                        value={config.minio ? config.minio.access_key : ''}
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            'minio',
+                            'access_key',
+                            value,
+                            config.minio
+                          )
+                        }
+                      />
+                      <Input
+                        type="password"
+                        iconright="activity"
+                        label={t('settings.persistence.minio_secretkey')}
+                        placeholder={t(
+                          'settings.persistence.minio_description_secretkey'
+                        )}
+                        value={config.minio ? config.minio.secret_key : ''}
+                        onChange={(value) =>
+                          this.onUpdateField(
+                            'minio',
+                            'secret_key',
+                            value,
+                            config.minio
                           )
                         }
                       />

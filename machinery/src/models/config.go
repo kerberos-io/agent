@@ -31,6 +31,7 @@ type Config struct {
 	KStorage                *KStorage    `json:"kstorage,omitempty" bson:"kstorage,omitempty"`
 	KStorageSecondary       *KStorage    `json:"kstorage_secondary,omitempty" bson:"kstorage_secondary,omitempty"`
 	Dropbox                 *Dropbox     `json:"dropbox,omitempty" bson:"dropbox,omitempty"`
+	MinIO                   *MinIO       `json:"minio,omitempty" bson:"minio,omitempty"`
 	MQTTURI                 string       `json:"mqtturi" bson:"mqtturi,omitempty"`
 	MQTTUsername            string       `json:"mqtt_username" bson:"mqtt_username"`
 	MQTTPassword            string       `json:"mqtt_password" bson:"mqtt_password"`
@@ -201,6 +202,19 @@ type KStorage struct {
 type Dropbox struct {
 	AccessToken string `json:"access_token,omitempty" bson:"access_token,omitempty"`
 	Directory   string `json:"directory,omitempty" bson:"directory,omitempty"`
+}
+
+// MinIO integration. It works with MinIO and other S3-compatible object
+// storage. Endpoint is the URL of the S3 API including the scheme, for example
+// "https://minio.example.com:9000". Region is optional; when empty it is
+// looked up from the bucket.
+type MinIO struct {
+	Endpoint  string `json:"endpoint,omitempty" bson:"endpoint,omitempty"`
+	Region    string `json:"region,omitempty" bson:"region,omitempty"`
+	Bucket    string `json:"bucket,omitempty" bson:"bucket,omitempty"`
+	AccessKey string `json:"access_key,omitempty" bson:"access_key,omitempty"`
+	SecretKey string `json:"secret_key,omitempty" bson:"secret_key,omitempty"`
+	Directory string `json:"directory,omitempty" bson:"directory,omitempty"`
 }
 
 // Encryption

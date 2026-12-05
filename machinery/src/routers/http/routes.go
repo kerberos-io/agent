@@ -73,7 +73,7 @@ func AddRoutes(r *gin.Engine, authMiddleware *jwt.GinJWTMiddleware, configDirect
 
 			// Will verify the persistence settings.
 			api.POST("/persistence/verify", func(c *gin.Context) {
-				cloud.VerifyPersistence(c, configDirectory, configuration.Config.HubURI, savedVaultURI(configuration.Config.KStorage))
+				cloud.VerifyPersistence(c, configDirectory, configuration.Config.HubURI, savedVaultURI(configuration.Config.KStorage), savedMinIOEndpoint(configuration.Config.MinIO))
 			})
 
 			// Will verify the secondary persistence settings.
@@ -128,4 +128,13 @@ func savedVaultURI(storage *models.KStorage) string {
 		return ""
 	}
 	return storage.URI
+}
+
+// savedMinIOEndpoint returns the MinIO endpoint from the saved configuration,
+// which is the only endpoint a persistence verify request may contact.
+func savedMinIOEndpoint(storage *models.MinIO) string {
+	if storage == nil {
+		return ""
+	}
+	return storage.Endpoint
 }
