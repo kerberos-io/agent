@@ -251,7 +251,7 @@ describe('agent reducer region editing', () => {
   it('keeps coordinate_space when regions are added, updated and removed', () => {
     let next = agentReducer(
       state({ coordinate_space: 'normalized', polygon: [] }),
-      { type: 'ADD_REGION', id: '1', polygon: { points: normalizedPoints } }
+      { type: 'ADD_REGION', id: '1', polygon: { points: normalizedPoints } },
     );
     expect(next.config.config.region).toEqual({
       coordinate_space: 'normalized',
