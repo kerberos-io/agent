@@ -411,9 +411,15 @@ func GetOnvifPresets(c *gin.Context) {
 // @Summary Will activate the desired ONVIF preset.
 // @Description Will activate the desired ONVIF preset.
 // @Success 200 {object} models.APIResponse
-func GoToOnvifPreset(c *gin.Context) {
+func GoToOnvifPreset(c *gin.Context, agentConfiguration *models.Configuration) {
 	var onvifPreset models.OnvifPreset
 	err := c.BindJSON(&onvifPreset)
+
+	// The preset moves at the agent's configured PTZ speed (full speed when unset).
+	var ptzSpeed float64
+	if agentConfiguration != nil {
+		ptzSpeed = agentConfiguration.Config.Capture.IPCamera.ONVIFPTZSpeed
+	}
 
 	if err == nil && onvifPreset.OnvifCredentials.ONVIFXAddr != "" {
 
@@ -433,7 +439,7 @@ func GoToOnvifPreset(c *gin.Context) {
 		cameraConfiguration := configuration.Config.Capture.IPCamera
 		device, _, err := onvif.ConnectToOnvifDevice(&cameraConfiguration)
 		if err == nil {
-			err := onvif.GoToPresetFromDevice(device, cameraConfiguration.ONVIFChannel, onvifPreset.Preset)
+			err := onvif.GoToPresetFromDevice(device, cameraConfiguration.ONVIFChannel, onvifPreset.Preset, ptzSpeed)
 			if err == nil {
 				c.JSON(200, gin.H{
 					"data": "Camera preset activated: " + onvifPreset.Preset,

@@ -1,5 +1,24 @@
 package models
 
+import "math"
+
+// DefaultPTZSpeed is the PTZ move speed used when none (or an invalid one) is
+// configured: full speed in the generic ONVIF speed space.
+const DefaultPTZSpeed = 1.0
+
+// NormalizePTZSpeed returns a usable PTZ move speed in (0, 1]. Unset (0),
+// negative, NaN and infinite values fall back to DefaultPTZSpeed; values above
+// 1 are clamped to 1.
+func NormalizePTZSpeed(speed float64) float64 {
+	if math.IsNaN(speed) || math.IsInf(speed, 0) || speed <= 0 {
+		return DefaultPTZSpeed
+	}
+	if speed > 1 {
+		return 1
+	}
+	return speed
+}
+
 type OnvifAction struct {
 	Action  string      `json:"action" bson:"action"`
 	Payload interface{} `json:"payload" bson:"payload"`
