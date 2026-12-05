@@ -125,7 +125,7 @@ This repository contains everything you'll need to know about our core product, 
 - End-to-end encryption through MQTT using RSA and AES (livestreaming, ONVIF, remote configuration, etc)
 - Conditional recording: offline mode, motion region, time table, continuous recording, webhook condition etc.
 - Post- and pre-recording for motion detection.
-- Encryption at rest using AES-256-CBC.
+- Encryption at rest using AES-256-GCM.
 - Ability to create fragmented recordings, and streaming through HLS fMP4.
 - [Deploy where you want](#how-to-run-and-deploy-a-kerberos-agent) with the tools you use: `docker`, `docker compose`, `ansible`, `terraform`, `kubernetes`, etc.
 - Cloud storage/persistance: Kerberos Hub, Kerberos Vault and Dropbox. [(WIP: Minio, Storj, Google Drive, FTP etc.)](https://github.com/kerberos-io/agent/issues/95)
@@ -544,17 +544,22 @@ following the redirect.
 
 ## Encryption
 
-You can encrypt your recordings and outgoing MQTT messages with your own AES and RSA keys by enabling the encryption settings. Once enabled, all your recordings will be encrypted using AES-256-CBC and your symmetric key. You can use the default `openssl` toolchain to decrypt the recordings with your AES key, as following:
+You can encrypt your recordings and outgoing MQTT messages with your own AES and RSA keys by enabling the encryption settings. Once enabled, all your recordings will be encrypted with AES-256-GCM, using a key that is derived from your symmetric key with PBKDF2. The format is described in [Recording encryption format](README-FILE-STRUCTURE.md#recording-encryption-format). The Agent UI still plays encrypted recordings.
 
-    openssl aes-256-cbc -d -md md5 -in encrypted.mp4 -out decrypted.mp4 -k your-key-96ab185xxxxxxxcxxxxxxxx6a59c62e8
+To decrypt recordings on disk, run the Kerberos Agent binary with the `decrypt` action and your 32-character symmetric key (`AGENT_ENCRYPTION_SYMMETRIC_KEY`). Pass a folder to decrypt every recording in it, including the dated subfolders, or pass a single recording:
 
-Or you can decrypt a folder of recordings, using the Kerberos Agent binary as following:
+    ./main -action decrypt ./data/recordings YOUR_SYMMETRIC_KEY
+    ./main -action decrypt ./data/recordings/2026/01/02/1767355200123-device-key.mp4 YOUR_SYMMETRIC_KEY
 
-    go run main.go -action decrypt ./data/recordings your-key-96ab185xxxxxxxcxxxxxxxx6a59c62e8
+Each decrypted recording is written to a `decrypted/` folder next to the original one. These are unencrypted copies, so move them off the device and delete the `decrypted/` folders when you are done. The action stops at the first recording it cannot decrypt, such as one made before encryption was enabled, so decrypt the recordings in such a folder one by one. In the Docker image the binary is `/home/agent/main`, so for a running container use:
 
-Or for a single file:
+    docker exec mycamera ./main -action decrypt ./data/recordings YOUR_SYMMETRIC_KEY
 
-    go run main.go -action decrypt ./data/recordings/video.mp4 your-key-96ab185xxxxxxxcxxxxxxxx6a59c62e8
+From the source code, run `go run . -action decrypt ...` in the `machinery` folder.
+
+Recordings made by releases before 3.14.5 use the OpenSSL `Salted__` format. The `decrypt` action reads them too, and so does `openssl`:
+
+    openssl aes-256-cbc -d -md md5 -in encrypted.mp4 -out decrypted.mp4 -k YOUR_SYMMETRIC_KEY
 
 ## H264 vs H265
 
@@ -620,7 +625,7 @@ Go and open two terminals: one for the `ui` project and one for the `machinery` 
 1.  Terminal A:
 
         cd machinery/
-        go run main.go -action run -port 80
+        go run . -action run -port 80
 
 2.  Terminal B:
 
@@ -666,7 +671,7 @@ You can simply run the `machinery` using following commands.
 
     git clone https://github.com/kerberos-io/agent
     cd machinery
-    go run main.go -action run -port 8082
+    go run . -action run -port 8082
 
 This will launch the Kerberos Agent and run a webserver on port `8082`, matching
 the UI development default. You can change the port together with
