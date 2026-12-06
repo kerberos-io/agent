@@ -7,7 +7,10 @@ import (
 	"strings"
 	"time"
 
+	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/kerberos-io/agent/machinery/src/conditions"
 	"github.com/kerberos-io/agent/machinery/src/models"
+	"github.com/kerberos-io/agent/machinery/src/motion"
 	"github.com/kerberos-io/onvif/event/stream"
 	log "github.com/sirupsen/logrus"
 )
@@ -20,7 +23,8 @@ const (
 )
 
 // HandleONVIFEventStream opens an event/stream against the configured
-// ONVIF camera and routes Motion events into communication.HandleMotion.
+// ONVIF camera, publishes its Motion events on the MQTT motion endpoint and,
+// in motion recording mode, routes them into communication.HandleMotion.
 //
 // Behind the Capture.ONVIFMotion flag; the goroutine returns
 // immediately when not enabled. The flag is read once at start, so
@@ -28,7 +32,7 @@ const (
 // construction failure (camera not yet ready at boot, brief network
 // blip, credential reload) the goroutine retries with exponential
 // backoff. Exits when ctx is cancelled.
-func HandleONVIFEventStream(ctx context.Context, configuration *models.Configuration, communication *models.Communication) {
+func HandleONVIFEventStream(ctx context.Context, configuration *models.Configuration, communication *models.Communication, mqttClient mqtt.Client) {
 	log.Debug("onvif.HandleONVIFEventStream(): started")
 	defer log.Debug("onvif.HandleONVIFEventStream(): finished")
 
@@ -45,7 +49,7 @@ func HandleONVIFEventStream(ctx context.Context, configuration *models.Configura
 		if ctx.Err() != nil {
 			return
 		}
-		recoverable := runStreamOnce(ctx, configuration, communication)
+		recoverable := runStreamOnce(ctx, configuration, communication, mqttClient)
 		if !recoverable {
 			return
 		}
@@ -61,7 +65,7 @@ func HandleONVIFEventStream(ctx context.Context, configuration *models.Configura
 
 // runStreamOnce returns true when the caller should retry construction
 // (transient failure), false on clean ctx-driven shutdown.
-func runStreamOnce(ctx context.Context, configuration *models.Configuration, communication *models.Communication) (retry bool) {
+func runStreamOnce(ctx context.Context, configuration *models.Configuration, communication *models.Communication, mqttClient mqtt.Client) (retry bool) {
 	camera := configuration.Config.Capture.IPCamera
 
 	device, _, err := ConnectToOnvifDevice(&camera)
@@ -106,7 +110,7 @@ func runStreamOnce(ctx context.Context, configuration *models.Configuration, com
 				}).Info("ONVIF event stream recovered")
 				recovering = false
 			}
-			dispatchEvent(ctx, ev, configuration, communication)
+			dispatchEvent(ctx, ev, configuration, communication, mqttClient)
 		case e, ok := <-s.Errors():
 			if !ok {
 				return false
@@ -117,28 +121,48 @@ func runStreamOnce(ctx context.Context, configuration *models.Configuration, com
 	}
 }
 
-// dispatchEvent routes motion-active events to HandleMotion.
+// dispatchEvent publishes motion-active events on the MQTT motion endpoint
+// and, in motion recording mode with recording enabled, routes them to
+// HandleMotion. In continuous mode nothing reads HandleMotion, so the event
+// is only published.
 //
 // The ctx pre-check + ctx-in-select guards a shutdown race: the agent
 // closes HandleMotion shortly after cancelling ctx, and a stale event
 // reaching the send would otherwise panic on a closed channel.
-func dispatchEvent(ctx context.Context, ev stream.Event, configuration *models.Configuration, communication *models.Communication) {
+func dispatchEvent(ctx context.Context, ev stream.Event, configuration *models.Configuration, communication *models.Communication, mqttClient mqtt.Client) {
 	topic := sanitiseTopic(ev.Topic)
 	if ev.Kind != stream.KindMotion {
 		log.Debug("onvif.dispatchEvent(): non-motion event " + ev.Kind.String() + " topic=" + topic)
 		return
 	}
-	if ev.State != stream.StateActive {
-		return
-	}
 	if !isTransition(ev.Operation) {
-		log.Debug("onvif.dispatchEvent(): " + ev.Operation.String() + " is not a transition, not a trigger: topic=" + topic)
+		if ev.State == stream.StateActive {
+			log.Debug("onvif.dispatchEvent(): " + ev.Operation.String() + " is not a transition, not a trigger: topic=" + topic)
+		}
 		return
 	}
-	if configuration.Config.Capture.Recording == "false" {
+	if ev.State != stream.StateActive {
+		// Motion stopped: the camera only reports transitions, so remember
+		// when, for the motion event grouping.
+		if ev.State == stream.StateInactive {
+			motion.Ended(motion.SourceONVIF)
+		}
 		return
 	}
 	if ctx.Err() != nil {
+		return
+	}
+
+	// The time window and condition URI gate publishing, as for pixel motion.
+	// The recording trigger below keeps its existing behaviour.
+	loc, _ := time.LoadLocation(configuration.Config.Timezone)
+	if valid, err := conditions.Validate(loc, configuration); valid {
+		motion.Publish(mqttClient, configuration, motion.Event{Source: motion.SourceONVIF})
+	} else if err != nil {
+		log.Debug("onvif.dispatchEvent(): not publishing motion: " + err.Error())
+	}
+
+	if motion.IsContinuous(configuration.Config) || configuration.Config.Capture.Recording == "false" {
 		return
 	}
 
