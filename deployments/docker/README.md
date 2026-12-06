@@ -59,6 +59,18 @@ You'll find [an example `docker-compose.yaml` file here](https://github.com/kerb
         - AGENT_HUB_KEY=yyy
         - AGENT_HUB_PRIVATE_KEY=yyy
 
+#### Using a shared environment file
+
+Copy [`.env.example`](.env.example) to `.env` and uncomment the settings you want to share. The example lists the environment variables from the main configuration table; all entries start commented so they do not change the compiled-in defaults.
+
+    cp .env.example .env
+
+Docker Compose reads `.env` for variable substitution, but does not automatically pass every value into the containers. Use the [`docker-compose.env.yaml`](docker-compose.env.yaml) override to add `env_file: .env` to the three example services:
+
+    docker compose -f docker-compose.yaml -f docker-compose.env.yaml up -d
+
+Values in a service's `environment:` block take precedence over `.env`. Keep agent-specific values such as `AGENT_NAME`, `AGENT_KEY`, and camera RTSP URLs in that block unless all agents should share them.
+
 #### Attaching volumes
 
 As described in [1. Running a single container](#1-running-a-single-container) you can also assign volumes to your `docker compose` services. A volume can be added to persist the recordings of your Kerberos Agents on the host machine, or to provide more accurate configurations.
