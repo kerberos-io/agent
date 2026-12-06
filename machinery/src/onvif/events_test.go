@@ -3,12 +3,14 @@ package onvif
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kerberos-io/agent/machinery/src/models"
+	"github.com/kerberos-io/agent/machinery/src/motion/motiontest"
 	"github.com/kerberos-io/onvif/event/stream"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -56,7 +58,7 @@ func TestDispatchEvent_MotionActive_SendsToHandleMotion(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dispatchEvent(ctx, ev, cfg, comm)
+	dispatchEvent(ctx, ev, cfg, comm, nil)
 
 	select {
 	case m := <-motionEvents(t, comm):
@@ -73,7 +75,7 @@ func TestDispatchEvent_MotionInactive_DoesNotSend(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dispatchEvent(ctx, ev, cfg, comm)
+	dispatchEvent(ctx, ev, cfg, comm, nil)
 
 	select {
 	case <-motionEvents(t, comm):
@@ -89,7 +91,7 @@ func TestDispatchEvent_NonMotionKindIgnored(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dispatchEvent(ctx, ev, cfg, comm)
+	dispatchEvent(ctx, ev, cfg, comm, nil)
 
 	select {
 	case <-motionEvents(t, comm):
@@ -132,7 +134,7 @@ func TestDispatchEvent_LogsTheTriggeringTopic(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dispatchEvent(ctx, ev, cfg, comm)
+	dispatchEvent(ctx, ev, cfg, comm, nil)
 
 	assert.Contains(t, buf.String(), "tns1:RuleEngine/tnsaxis:VMD3/vmd3_video_1",
 		"the dispatched event's topic must appear in the log")
@@ -172,7 +174,7 @@ func TestDispatchEvent_PropertyOperation(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			dispatchEvent(ctx, ev, cfg, comm)
+			dispatchEvent(ctx, ev, cfg, comm, nil)
 
 			select {
 			case <-motionEvents(t, comm):
@@ -188,20 +190,87 @@ func TestDispatchEvent_PropertyOperation(t *testing.T) {
 	}
 }
 
-func TestDispatchEvent_RecordingDisabled_DoesNotSend(t *testing.T) {
+func TestDispatchEvent_RecordingDisabled_PublishesButDoesNotSend(t *testing.T) {
 	cfg := makeConfig("false", "true", "cam-1")
+	cfg.Config.Key = "cam-1"
+	cfg.Config.HubKey = "hub-1"
 	comm := makeCommunication(t)
+	client := &motiontest.Client{}
 	ev := stream.Event{Kind: stream.KindMotion, State: stream.StateActive}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dispatchEvent(ctx, ev, cfg, comm)
+	dispatchEvent(ctx, ev, cfg, comm, client)
 
 	select {
 	case <-motionEvents(t, comm):
 		t.Fatal("Recording=false must gate the send (matches computervision behaviour)")
 	case <-time.After(100 * time.Millisecond):
 	}
+	require.Len(t, client.Messages(), 1, "the motion event is still published")
+}
+
+func TestDispatchEvent_MotionMode_PublishesAndSends(t *testing.T) {
+	cfg := makeConfig("true", "true", "cam-1")
+	cfg.Config.Key = "cam-1"
+	cfg.Config.HubKey = "hub-1"
+	comm := makeCommunication(t)
+	client := &motiontest.Client{}
+	ev := stream.Event{Kind: stream.KindMotion, State: stream.StateActive}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dispatchEvent(ctx, ev, cfg, comm, client)
+
+	select {
+	case <-motionEvents(t, comm):
+	case <-time.After(time.Second):
+		t.Fatal("motion mode must still trigger a recording")
+	}
+	msgs := client.Messages()
+	require.Len(t, msgs, 1)
+	assert.Equal(t, "kerberos/hub/hub-1", msgs[0].Topic)
+	var m models.Message
+	require.NoError(t, json.Unmarshal(msgs[0].Payload.([]byte), &m))
+	assert.Equal(t, "motion", m.Payload.Action)
+	assert.Equal(t, "onvif", m.Payload.Value["source"])
+	assert.Equal(t, "motion", m.Payload.Value["recordingMode"])
+}
+
+func TestDispatchEvent_ContinuousMode_PublishesWithoutSending(t *testing.T) {
+	cfg := makeConfig("true", "true", "cam-1")
+	cfg.Config.Key = "cam-1"
+	cfg.Config.HubKey = "hub-1"
+	cfg.Config.Capture.Continuous = "true"
+	comm := makeCommunication(t)
+	client := &motiontest.Client{}
+	ev := stream.Event{Kind: stream.KindMotion, State: stream.StateActive}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dispatchEvent(ctx, ev, cfg, comm, client)
+
+	select {
+	case <-motionEvents(t, comm):
+		t.Fatal("continuous mode must not trigger a recording")
+	case <-time.After(100 * time.Millisecond):
+	}
+	msgs := client.Messages()
+	require.Len(t, msgs, 1)
+	var m models.Message
+	require.NoError(t, json.Unmarshal(msgs[0].Payload.([]byte), &m))
+	assert.Equal(t, "continuous", m.Payload.Value["recordingMode"])
+}
+
+func TestDispatchEvent_InactiveMotion_PublishesNothing(t *testing.T) {
+	cfg := makeConfig("true", "true", "cam-1")
+	cfg.Config.HubKey = "hub-1"
+	comm := makeCommunication(t)
+	client := &motiontest.Client{}
+	ev := stream.Event{Kind: stream.KindMotion, State: stream.StateInactive}
+
+	dispatchEvent(context.Background(), ev, cfg, comm, client)
+	assert.Empty(t, client.Messages())
 }
 
 func TestDispatchEvent_HandleMotionFull_DropsRatherThanBlocks(t *testing.T) {
@@ -217,7 +286,7 @@ func TestDispatchEvent_HandleMotionFull_DropsRatherThanBlocks(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		dispatchEvent(ctx, ev, cfg, comm)
+		dispatchEvent(ctx, ev, cfg, comm, nil)
 		close(done)
 	}()
 
@@ -244,7 +313,7 @@ func TestDispatchEvent_CtxCancelledAndHandleMotionClosed_DoesNotPanic(t *testing
 	cancel() // already cancelled, matching the shutdown sequence
 
 	assert.NotPanics(t, func() {
-		dispatchEvent(ctx, ev, cfg, comm)
+		dispatchEvent(ctx, ev, cfg, comm, nil)
 	})
 }
 
@@ -321,7 +390,7 @@ func TestDispatchEvent_OnlyRealTransitionsTrigger(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			dispatchEvent(ctx, ev, cfg, comm)
+			dispatchEvent(ctx, ev, cfg, comm, nil)
 
 			if tt.wantSend {
 				require.Len(t, motionEvents(t, comm), 1, "%v must trigger a recording", tt.op)
@@ -385,7 +454,7 @@ func TestDispatchEvent_LogsTriggerOnlyWhenSent(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	dispatchEvent(ctx, ev, cfg, comm)
+	dispatchEvent(ctx, ev, cfg, comm, nil)
 
 	assert.NotContains(t, buf.String(), "recording trigger",
 		"a dropped event must not be logged as a trigger")

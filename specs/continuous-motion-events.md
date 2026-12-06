@@ -1,6 +1,8 @@
 # Motion events in continuous recording mode
 
-Status: draft (2026-12-06), based on `master` at c784903 (v3.15.2).
+Status: implemented (2026-12-06), based on `master` at c784903 (v3.15.2). The
+"What the agent does today" and "Gaps" sections describe the code before this
+change.
 
 ## Summary
 
@@ -126,7 +128,7 @@ Example (continuous camera, pixel motion):
     "timestamp": 1765024800,
     "source": "pixel",
     "recordingMode": "continuous",
-    "eventId": "camera-key-1765024794",
+    "eventId": "camera-key-pixel-1765024794",
     "eventStart": 1765024794,
     "changes": 412,
     "width": 640, "height": 360, "mainWidth": 1920, "mainHeight": 1080,
@@ -142,52 +144,54 @@ Example (continuous camera, pixel motion):
 The publish rate stays at one message per keyframe with motion, because the live
 overlay depends on it. Grouping only adds identity: a new `eventId` starts when
 motion arrives after at least `motionEventGap` (10 s) without motion from that
-source. `eventId` is `<deviceKey>-<eventStart>`. Pixel and ONVIF events are
-grouped separately. The grouping state lives in memory and resets when the agent
+source. `eventId` is `<deviceKey>-<source>-<eventStart>`. Pixel and ONVIF
+events are grouped separately, and the source in the id keeps them apart when
+both start in the same second. The grouping state lives in memory and resets when the agent
 restarts, so the first message after a restart always starts a new event.
 
 ## Implementation
 
-1. **Decision function.** Move the mode/region/threshold logic at the top of
-   `ProcessMotion` into a pure function, for example
-   `motionPlan(config) (detect, triggerRecording bool, threshold int)`, and
-   table-test it against the target behaviour above. In continuous mode, an
-   explicit `pixelChangeThreshold` of 0 returns `detect = false`. Nil keeps the
-   default of 150. Motion mode is unchanged (see open question 1).
-2. **Shared publisher.** Move the message building and publishing out of
-   `ProcessMotion` into one function, for example
-   `PublishMotion(mqttClient, configuration, MotionEvent)`, used by both the pixel
-   and the ONVIF path. It owns the offline/hub-key checks, the fallback topic and
-   the event grouping (a small `motionEventTracker` per source, guarded by a
-   mutex).
-3. **ONVIF path.** Pass `mqttClient` into `onvif.HandleONVIFEventStream` (from
-   `components/kerberos.go`). In `dispatchEvent`, publish through the shared
-   publisher for every active motion transition. Call `TrySendMotion` only when
-   not in continuous mode and `capture.recording` isn't `"false"`. Today
-   `recording == "false"` returns before anything happens; after this change it
-   only skips the recording trigger.
-4. **Pixel path.** `ProcessMotion` calls the shared publisher with
-   `source: "pixel"` and the boxes/polygon. The recording trigger keeps its
-   `!continuousMode` guard.
-5. **Logs and comments.** Change the continuous log line from "live-view
-   visualisation only" to say that motion events are published without triggering
-   recordings. Remove the stale legacy topic from the `routers/mqtt` comment.
+1. **`motion` package** (`machinery/src/motion`). `motion.PlanFor(config)`
+   returns the pixel plan (`Detect`, `TriggerRecording`, `Threshold`,
+   `Continuous`) for the target behaviour above. In continuous mode an explicit
+   `pixelChangeThreshold` of 0 gives `Detect = false`; nil keeps the default of
+   150. Motion mode is unchanged (see open question 1).
+2. **Shared publisher.** `motion.Publish(mqttClient, configuration, motion.Event)`
+   owns the offline and client checks, the hub/agent topic choice, packaging and
+   the event grouping (one state per source, guarded by a mutex). Both the
+   pixel and the ONVIF path call it.
+3. **ONVIF path.** `onvif.HandleONVIFEventStream` now takes the MQTT client
+   (passed from `components/kerberos.go`). `dispatchEvent` publishes every active
+   motion transition with `source: "onvif"`, then calls `TrySendMotion` only in
+   motion mode with recording enabled. Before, `recording: "false"` returned
+   before anything happened; now it only skips the recording trigger.
+4. **Pixel path.** `ProcessMotion` follows the plan: it returns straight away
+   when `Detect` is false, publishes through `motion.Publish` with the boxes and
+   polygon as overlay fields, and triggers a recording only when
+   `TriggerRecording` is true.
+5. **Logs and comments.** The continuous log line now says motion events are
+   published without triggering recordings. The stale legacy topic is gone from
+   the `routers/mqtt` comment.
 
 ## Tests
 
-- `motionPlan` table test that covers every row of the target behaviour,
-  including nil vs explicit 0 threshold.
+- `PlanFor` table test that covers every row of the target behaviour,
+  including nil vs explicit 0 vs negative threshold.
 - Publisher test with a fake `mqtt.Client`: topic, payload fields, `kerberos/agent`
   fallback, nothing published offline, `eventId` kept within the gap and renewed
   after it, separate grouping per source.
-- `dispatchEvent` test: in continuous mode it publishes and doesn't call
+- `dispatchEvent` tests: in continuous mode it publishes and doesn't call
   `TrySendMotion`; in motion mode it does both; with `recording: "false"` it
-  publishes and doesn't trigger.
+  publishes and doesn't trigger; inactive motion publishes nothing. The fake
+  client lives in `motion/motiontest`.
 
 ## Rollout and verification
 
 - Agent-only change. hub-frontend reads `action`, `device_id` and the overlay
-  fields and ignores the rest, so no frontend release is needed.
+  fields and ignores the rest, so no frontend release is needed. ONVIF events
+  have no `width`, so the live view skips the overlay for them but still shows
+  the motion badge and notification. It does show the motion-debug toggle on
+  an ONVIF-only camera, with nothing to draw.
 - Staging: one continuous camera with a region and one with ONVIF motion. Watch
   `kerberos/hub/<hubKey>` and check that `recordingMode: "continuous"`, a stable
   `eventId` per event and the hub motion badge/notification all appear, and that
