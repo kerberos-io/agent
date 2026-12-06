@@ -8,6 +8,7 @@ import (
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/kerberos-io/agent/machinery/src/conditions"
 	"github.com/kerberos-io/agent/machinery/src/models"
 	"github.com/kerberos-io/agent/machinery/src/motion"
 	"github.com/kerberos-io/onvif/event/stream"
@@ -134,18 +135,32 @@ func dispatchEvent(ctx context.Context, ev stream.Event, configuration *models.C
 		log.Debug("onvif.dispatchEvent(): non-motion event " + ev.Kind.String() + " topic=" + topic)
 		return
 	}
-	if ev.State != stream.StateActive {
+	if !isTransition(ev.Operation) {
+		if ev.State == stream.StateActive {
+			log.Debug("onvif.dispatchEvent(): " + ev.Operation.String() + " is not a transition, not a trigger: topic=" + topic)
+		}
 		return
 	}
-	if !isTransition(ev.Operation) {
-		log.Debug("onvif.dispatchEvent(): " + ev.Operation.String() + " is not a transition, not a trigger: topic=" + topic)
+	if ev.State != stream.StateActive {
+		// Motion stopped: the camera only reports transitions, so remember
+		// when, for the motion event grouping.
+		if ev.State == stream.StateInactive {
+			motion.Ended(motion.SourceONVIF)
+		}
 		return
 	}
 	if ctx.Err() != nil {
 		return
 	}
 
-	motion.Publish(mqttClient, configuration, motion.Event{Source: motion.SourceONVIF})
+	// The time window and condition URI gate publishing, as for pixel motion.
+	// The recording trigger below keeps its existing behaviour.
+	loc, _ := time.LoadLocation(configuration.Config.Timezone)
+	if valid, err := conditions.Validate(loc, configuration); valid {
+		motion.Publish(mqttClient, configuration, motion.Event{Source: motion.SourceONVIF})
+	} else if err != nil {
+		log.Debug("onvif.dispatchEvent(): not publishing motion: " + err.Error())
+	}
 
 	if motion.IsContinuous(configuration.Config) || configuration.Config.Capture.Recording == "false" {
 		return

@@ -49,8 +49,8 @@ func TestPlanFor(t *testing.T) {
 			Plan{Detect: true, Threshold: 150, Continuous: true}},
 		{"continuous ignores capture.motion", "true", "false", "", region(), nil,
 			Plan{Detect: true, Threshold: 150, Continuous: true}},
-		{"continuous with sensitivity 0 is off", "true", "", "", region(), intPtr(0),
-			Plan{Detect: false, Threshold: 150, Continuous: true}},
+		{"continuous with sensitivity 0 uses the default", "true", "", "", region(), intPtr(0),
+			Plan{Detect: true, Threshold: 150, Continuous: true}},
 		{"continuous with negative sensitivity uses the default", "true", "", "", region(), intPtr(-5),
 			Plan{Detect: true, Threshold: 150, Continuous: true}},
 		{"continuous custom sensitivity", "true", "", "", region(), intPtr(60),
@@ -188,6 +188,36 @@ func TestEventGrouping(t *testing.T) {
 	assert.NotEqual(t, eventID(2), eventID(3), "after a quiet gap: new event")
 	_, value = decodeValue(t, client.Messages()[3])
 	assert.EqualValues(t, c.t.Unix(), value["eventStart"])
+}
+
+func TestEndedMeasuresTheGapFromTheEndOfMotion(t *testing.T) {
+	p, c := newTestPublisher()
+	client := &motiontest.Client{}
+	cfg := configuration("hub-1", "true")
+	eventID := func(i int) interface{} {
+		_, value := decodeValue(t, client.Messages()[i])
+		return value["eventId"]
+	}
+
+	p.Publish(client, cfg, Event{Source: SourceONVIF}) // active at 0 s
+	c.t = c.t.Add(20 * time.Second)
+	p.Ended(SourceONVIF) // inactive at 20 s
+	c.t = c.t.Add(5 * time.Second)
+	p.Publish(client, cfg, Event{Source: SourceONVIF}) // active again at 25 s
+	assert.Equal(t, eventID(0), eventID(1), "only 5 s without motion: same event")
+
+	c.t = c.t.Add(time.Second)
+	p.Ended(SourceONVIF)
+	c.t = c.t.Add(EventGap)
+	p.Publish(client, cfg, Event{Source: SourceONVIF})
+	assert.NotEqual(t, eventID(1), eventID(2), "a full gap after the end: new event")
+	assert.Len(t, client.Messages(), 3, "Ended publishes nothing")
+}
+
+func TestEndedWithoutOpenEventDoesNothing(t *testing.T) {
+	p, _ := newTestPublisher()
+	p.Ended(SourceONVIF)
+	assert.Empty(t, p.events)
 }
 
 func TestEventGroupingPerSource(t *testing.T) {

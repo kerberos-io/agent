@@ -262,6 +262,29 @@ func TestDispatchEvent_ContinuousMode_PublishesWithoutSending(t *testing.T) {
 	assert.Equal(t, "continuous", m.Payload.Value["recordingMode"])
 }
 
+func TestDispatchEvent_OutsideTimeWindow_DoesNotPublishButStillTriggers(t *testing.T) {
+	cfg := makeConfig("true", "true", "cam-1")
+	cfg.Config.Key = "cam-1"
+	cfg.Config.HubKey = "hub-1"
+	cfg.Config.Timezone = "UTC"
+	closed := &models.Timetable{Start1: -2, End1: -1, Start2: -2, End2: -1}
+	cfg.Config.Timetable = []*models.Timetable{closed, closed, closed, closed, closed, closed, closed}
+	comm := makeCommunication(t)
+	client := &motiontest.Client{}
+	ev := stream.Event{Kind: stream.KindMotion, State: stream.StateActive}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dispatchEvent(ctx, ev, cfg, comm, client)
+
+	assert.Empty(t, client.Messages(), "outside the time window nothing is published")
+	select {
+	case <-motionEvents(t, comm):
+	case <-time.After(time.Second):
+		t.Fatal("the recording trigger keeps its existing behaviour")
+	}
+}
+
 func TestDispatchEvent_InactiveMotion_PublishesNothing(t *testing.T) {
 	cfg := makeConfig("true", "true", "cam-1")
 	cfg.Config.HubKey = "hub-1"

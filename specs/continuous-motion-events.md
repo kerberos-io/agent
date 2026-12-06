@@ -56,7 +56,11 @@ overlay), so continuous cameras with a region already show motion in the browser
    motion sensitivity to 0 to disable motion capture entirely", but
    `ProcessMotion` maps nil, 0 and negative `pixelChangeThreshold` to the default
    of 150. A continuous camera with a region cannot opt out of motion events
-   without deleting the region.
+   without deleting the region. **Not changed here:** "0 disables motion" was
+   built once (09a697e, July 2026) and deliberately undone on 2026-08-05
+   (704011c, "Restore motion threshold defaults"). The configuration loader
+   also turns every value of 0 or below into 150. So 0 keeps meaning "default",
+   and the hub hint is what is wrong (see [Follow-ups](#follow-ups)).
 3. **Consumers can't interpret the message.** The payload doesn't say whether the
    motion came from pixel detection or the camera, or whether the agent is
    recording continuously. It also has no event identity, so a consumer gets one
@@ -72,7 +76,6 @@ overlay), so continuous cameras with a region already show motion in the browser
   `motion` events on the MQTT motion endpoint. This already works and must keep
   working.
 - ONVIF camera motion is published on the same endpoint, in both modes.
-- An explicit sensitivity of 0 turns motion events off in continuous mode.
 - The message carries enough context for a consumer (hub, workflows, third-party
   MQTT subscribers) to group messages into events.
 
@@ -89,17 +92,17 @@ overlay), so continuous cameras with a region already show motion in the browser
 
 | Mode | Source | Condition | Detect | Publish `motion` | Trigger recording |
 |---|---|---|---|---|---|
-| motion | pixel | region drawn, threshold > 0 | yes | yes | yes |
+| motion | pixel | region drawn | yes | yes | yes |
 | motion | ONVIF | `onvif_motion: "true"` | camera | **yes (new)** | yes |
-| continuous | pixel | region drawn, threshold unset or > 0 | yes | yes | no |
-| continuous | pixel | region drawn, threshold **explicitly 0** | **no (new)** | no | no |
+| continuous | pixel | region drawn | yes | yes | no |
 | continuous | pixel | no region | no | no | no |
 | continuous | ONVIF | `onvif_motion: "true"` | camera | **yes (new)** | no |
 
-Offline mode and the time-window/URI conditions still suppress publishing in every
-row. `capture.motion` keeps its current meaning: in motion mode `"false"` turns
-detection off; in continuous mode it is ignored, and the region plus sensitivity
-decide.
+Offline mode and the time-window/URI conditions suppress publishing in every
+row (for ONVIF too; its recording trigger keeps ignoring them, as before).
+`capture.motion` keeps its current meaning: in motion mode `"false"` turns
+detection off; in continuous mode it is ignored, and the region decides. A
+sensitivity of 0 or below means the default (150) in both modes.
 
 ## MQTT contract
 
@@ -146,24 +149,27 @@ overlay depends on it. Grouping only adds identity: a new `eventId` starts when
 motion arrives after at least `motionEventGap` (10 s) without motion from that
 source. `eventId` is `<deviceKey>-<source>-<eventStart>`. Pixel and ONVIF
 events are grouped separately, and the source in the id keeps them apart when
-both start in the same second. The grouping state lives in memory and resets when the agent
-restarts, so the first message after a restart always starts a new event.
+both start in the same second. ONVIF only reports transitions, so when the
+camera reports that motion stopped, the agent records that moment (without
+publishing) and the gap counts from there, not from when the motion started.
+The grouping state lives in memory and resets when the agent restarts, so the
+first message after a restart always starts a new event.
 
 ## Implementation
 
 1. **`motion` package** (`machinery/src/motion`). `motion.PlanFor(config)`
    returns the pixel plan (`Detect`, `TriggerRecording`, `Threshold`,
-   `Continuous`) for the target behaviour above. In continuous mode an explicit
-   `pixelChangeThreshold` of 0 gives `Detect = false`; nil keeps the default of
-   150. Motion mode is unchanged (see open question 1).
+   `Continuous`) for the target behaviour above. Nil, 0 or negative
+   `pixelChangeThreshold` gives the default of 150 in both modes.
 2. **Shared publisher.** `motion.Publish(mqttClient, configuration, motion.Event)`
    owns the offline and client checks, the hub/agent topic choice, packaging and
    the event grouping (one state per source, guarded by a mutex). Both the
    pixel and the ONVIF path call it.
 3. **ONVIF path.** `onvif.HandleONVIFEventStream` now takes the MQTT client
    (passed from `components/kerberos.go`). `dispatchEvent` publishes every active
-   motion transition with `source: "onvif"`, then calls `TrySendMotion` only in
-   motion mode with recording enabled. Before, `recording: "false"` returned
+   motion transition with `source: "onvif"` when the time-window/URI conditions
+   pass, calls `motion.Ended` on inactive transitions, and calls `TrySendMotion`
+   only in motion mode with recording enabled. Before, `recording: "false"` returned
    before anything happened; now it only skips the recording trigger.
 4. **Pixel path.** `ProcessMotion` follows the plan: it returns straight away
    when `Detect` is false, publishes through `motion.Publish` with the boxes and
@@ -176,13 +182,14 @@ restarts, so the first message after a restart always starts a new event.
 ## Tests
 
 - `PlanFor` table test that covers every row of the target behaviour,
-  including nil vs explicit 0 vs negative threshold.
+  including nil, 0 and negative thresholds.
 - Publisher test with a fake `mqtt.Client`: topic, payload fields, `kerberos/agent`
   fallback, nothing published offline, `eventId` kept within the gap and renewed
-  after it, separate grouping per source.
+  after it, the gap counted from `Ended`, separate grouping per source.
 - `dispatchEvent` tests: in continuous mode it publishes and doesn't call
   `TrySendMotion`; in motion mode it does both; with `recording: "false"` it
-  publishes and doesn't trigger; inactive motion publishes nothing. The fake
+  publishes and doesn't trigger; inactive motion publishes nothing; outside the
+  time window nothing is published but the trigger still fires. The fake
   client lives in `motion/motiontest`.
 
 ## Rollout and verification
@@ -196,7 +203,7 @@ restarts, so the first message after a restart always starts a new event.
   `kerberos/hub/<hubKey>` and check that `recordingMode: "continuous"`, a stable
   `eventId` per event and the hub motion badge/notification all appear, and that
   no motion-triggered recordings show up next to the continuous segments.
-- Set sensitivity 0 on the continuous camera and check that motion messages stop.
+- To stop motion events on a continuous camera, remove its region.
 
 ## Follow-ups
 
@@ -204,15 +211,14 @@ restarts, so the first message after a restart always starts a new event.
   region is still captured as triggers for search, workflows & AI". Nothing
   stores these messages today. A hub-side subscriber that persists motion events
   (by `eventId`) is needed before that promise is true.
+- **hub-frontend:** both recording-mode hints say "set the motion sensitivity to
+  0 to disable motion", which the agent doesn't do (0 means default). Change the
+  hints to "remove the region".
 - **hub-frontend:** the Events page subscribes to
   `kerberos/<userId>/device/+/motion`, which no current agent publishes. It should
   read `action: "motion"` from `kerberos/hub/<hubKey>` instead.
 
 ## Open questions
 
-1. Should an explicit sensitivity of 0 also disable detection in **motion** mode,
-   as the hub UI says? The current fallback exists so that older configurations
-   keep recording after an upgrade. Recommendation: do it only after confirming
-   that no editor (hub, Factory, agent UI) writes 0 to mean "unset".
-2. Is 10 s the right `motionEventGap`, or should continuous mode reuse
+1. Is 10 s the right `motionEventGap`, or should continuous mode reuse
    `capture.postrecording` so an event lasts as long as a motion recording would?

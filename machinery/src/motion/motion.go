@@ -62,12 +62,13 @@ func RecordingMode(config models.Config) string {
 
 // PlanFor returns the pixel motion plan for a configuration.
 //
-// Motion mode keeps its historical behaviour: capture.motion "false" turns
-// detection off, and nil, zero or negative sensitivities use the default so
-// older configurations keep recording after an upgrade.
+// Nil, zero or negative sensitivities use the default in both modes, as the
+// configuration loader does, so older configurations keep detecting after an
+// upgrade.
 //
-// Continuous mode detects only when a region is drawn, never triggers a
-// recording, and an explicit sensitivity of 0 turns detection off.
+// Motion mode keeps its historical behaviour: capture.motion "false" turns
+// detection off. Continuous mode detects only when a region is drawn and
+// never triggers a recording.
 func PlanFor(config models.Config) Plan {
 	plan := Plan{
 		Threshold:  DefaultPixelChangeThreshold,
@@ -79,9 +80,7 @@ func PlanFor(config models.Config) Plan {
 	}
 
 	if plan.Continuous {
-		hasRegion := config.Region != nil && len(config.Region.Polygon) > 0
-		explicitlyOff := sensitivity != nil && *sensitivity == 0
-		plan.Detect = hasRegion && !explicitlyOff
+		plan.Detect = config.Region != nil && len(config.Region.Polygon) > 0
 		return plan
 	}
 
@@ -126,6 +125,25 @@ var defaultPublisher = NewPublisher()
 // Publish publishes ev with the agent-wide publisher.
 func Publish(client mqtt.Client, configuration *models.Configuration, ev Event) bool {
 	return defaultPublisher.Publish(client, configuration, ev)
+}
+
+// Ended records with the agent-wide publisher that motion from source was
+// still going on until now.
+func Ended(source Source) {
+	defaultPublisher.Ended(source)
+}
+
+// Ended records that the current event of source lasted until now, without
+// publishing anything. Sources that report only state transitions (ONVIF)
+// call it when motion stops, so the quiet gap counts from the end of the
+// motion instead of from its start. It does nothing when no event is open.
+func (p *Publisher) Ended(source Source) {
+	t := p.now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if state := p.events[source]; state != nil && t.After(state.last) {
+		state.last = t
+	}
 }
 
 // group returns the event a motion observation at t belongs to, starting a
