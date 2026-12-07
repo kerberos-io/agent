@@ -9,6 +9,7 @@ import (
 	"github.com/kerberos-io/agent/machinery/src/capture"
 	"github.com/kerberos-io/agent/machinery/src/conditions"
 	"github.com/kerberos-io/agent/machinery/src/models"
+	"github.com/kerberos-io/agent/machinery/src/motion"
 	"github.com/kerberos-io/agent/machinery/src/packets"
 	log "github.com/sirupsen/logrus"
 )
@@ -98,36 +99,29 @@ func ProcessMotion(motionCursor *packets.QueueCursor, configuration *models.Conf
 	var motionRectangle models.MotionRectangle
 	var motionRectangles []models.MotionRectangle
 
-	// Resolve the motion sensitivity (pixel-change threshold). Nil, zero, and
-	// negative values use the historical default so older configurations keep
-	// recording after an upgrade.
-	pixelThreshold := 150
-	if config.Capture.PixelChangeThreshold != nil && *config.Capture.PixelChangeThreshold > 0 {
-		pixelThreshold = *config.Capture.PixelChangeThreshold
-	}
-	// In motion mode we always run detection. In CONTINUOUS mode recording is
-	// 24/7 so motion detection is normally skipped, BUT if a motion region is
-	// configured we still run it so the live view can visualise the motion boxes
-	// + region. In that case we only emit the motion EVENT — no motion-triggered
-	// recording (continuous already records, and the recorder's motion branch
-	// isn't draining HandleMotion in continuous mode).
-	continuousMode := config.Capture.Continuous == "true"
-	hasMotionRegion := config.Region != nil && len(config.Region.Polygon) > 0
+	// Motion mode detects (unless capture.motion is "false") and triggers
+	// recordings. Continuous mode records 24/7, so it only detects when a
+	// region is drawn (and the sensitivity isn't explicitly 0), and only
+	// publishes motion events: it never triggers a recording, and the
+	// recorder doesn't read HandleMotion in continuous mode.
+	plan := motion.PlanFor(config)
+	pixelThreshold := plan.Threshold
 
-	if continuousMode && !hasMotionRegion {
+	if !plan.Detect {
 
-		log.Info("computervision.main.ProcessMotion(): continuous recording enabled and no motion region configured, so no motion detection required.")
+		if plan.Continuous {
+			log.Info("computervision.main.ProcessMotion(): continuous recording enabled without a motion region (or with motion sensitivity 0), so no motion detection required.")
+		} else {
+			log.Info("computervision.main.ProcessMotion(): motion detection is disabled.")
+		}
 
 	} else {
 
-		if continuousMode {
-			log.Info("computervision.main.ProcessMotion(): continuous recording enabled with a motion region, running motion detection for live-view visualisation only (no motion-triggered recording).")
+		if plan.Continuous {
+			log.Info("computervision.main.ProcessMotion(): continuous recording enabled with a motion region, publishing motion events without triggering recordings.")
 		} else {
 			log.Info("computervision.main.ProcessMotion(): motion detected is enabled, so starting the motion detection.")
 		}
-
-		hubKey := config.HubKey
-		deviceKey := config.Key
 
 		// Initialise first 2 elements
 		var imageArray [3]*image.Gray
@@ -177,9 +171,6 @@ func ProcessMotion(motionCursor *packets.QueueCursor, configuration *models.Conf
 		// If no region is set, we'll skip the motion detection
 		if totalCoordinates > 0 {
 
-			// Start the motion detection
-			i := 0
-
 			for cursorError == nil {
 				pkt, cursorError = motionCursor.ReadPacket()
 
@@ -200,83 +191,55 @@ func ProcessMotion(motionCursor *packets.QueueCursor, configuration *models.Conf
 					log.Debug("computervision.main.ProcessMotion(): " + err.Error() + ".")
 				}
 
-				// Run detection when motion is enabled, OR when we're in continuous
-				// mode with a region: there config.Capture.Motion (the motion-RECORDING
-				// switch) is irrelevant, so the configured region alone is enough to
-				// emit motion events for the live-view overlay.
-				if config.Capture.Motion != "false" || continuousMode {
+				if detectMotion {
 
-					if detectMotion {
+					// Remember additional information about the result of findmotion
+					isPixelChangeThresholdReached, changesToReturn, motionRectangle, motionRectangles = FindMotion(imageArray, coordinatesPerRegion, pixelThreshold)
+					if isPixelChangeThresholdReached {
 
-						// Remember additional information about the result of findmotion
-						isPixelChangeThresholdReached, changesToReturn, motionRectangle, motionRectangles = FindMotion(imageArray, coordinatesPerRegion, pixelThreshold)
-						if isPixelChangeThresholdReached {
+						motion.Publish(mqttClient, configuration, motion.Event{
+							Source:  motion.SourcePixel,
+							Changes: changesToReturn,
+							Overlay: map[string]interface{}{
+								// Live-view motion-debug overlay data. The boxes/region
+								// are in the MOTION frame's pixel space (width/height =
+								// the stream motion ran on, i.e. the sub stream when
+								// set). mainWidth/mainHeight are the MAIN stream's
+								// dimensions so the live view can extrapolate the
+								// boxes/region onto the high-res main view it shows —
+								// we know both, so no guessing from the <video> element.
+								"width":      imageCols,
+								"height":     imageRows,
+								"mainWidth":  configuration.Config.Capture.IPCamera.Width,
+								"mainHeight": configuration.Config.Capture.IPCamera.Height,
+								"regions":    motionRectangles,
+								"polygon":    regionPolygons,
+								// Motion sensitivity = the pixel-change threshold that must
+								// be exceeded before motion triggers. The live view renders
+								// a reference square of sqrt(threshold) px (in this MOTION
+								// frame's pixel space) so the user can visually gauge how
+								// large a moving object must be before it is detected.
+								"pixelChangeThreshold": pixelThreshold,
+							},
+						})
 
-							// If offline mode is disabled, send a message to the hub
-							if config.Offline != "true" {
-								if mqttClient != nil {
-									if hubKey != "" {
-										message := models.Message{
-											Payload: models.Payload{
-												Action:   "motion",
-												DeviceId: configuration.Config.Key,
-												Value: map[string]interface{}{
-													"timestamp": time.Now().Unix(),
-													// Live-view motion-debug overlay data. The boxes/region
-													// are in the MOTION frame's pixel space (width/height =
-													// the stream motion ran on, i.e. the sub stream when
-													// set). mainWidth/mainHeight are the MAIN stream's
-													// dimensions so the live view can extrapolate the
-													// boxes/region onto the high-res main view it shows —
-													// we know both, so no guessing from the <video> element.
-													"width":      imageCols,
-													"height":     imageRows,
-													"mainWidth":  configuration.Config.Capture.IPCamera.Width,
-													"mainHeight": configuration.Config.Capture.IPCamera.Height,
-													"regions":    motionRectangles,
-													"polygon":    regionPolygons, // Motion sensitivity = the pixel-change threshold that must
-													// be exceeded before motion triggers. The live view renders
-													// a reference square of sqrt(threshold) px (in this MOTION
-													// frame's pixel space) so the user can visually gauge how
-													// large a moving object must be before it is detected.
-													"pixelChangeThreshold": pixelThreshold,
-												},
-											},
-										}
-										payload, err := models.PackageMQTTMessage(configuration, message)
-										if err == nil {
-											mqttClient.Publish("kerberos/hub/"+hubKey, 2, false, payload)
-										} else {
-											log.Info("computervision.main.ProcessMotion(): failed to package MQTT message: " + err.Error())
-										}
-									} else {
-										mqttClient.Publish("kerberos/agent/"+deviceKey, 2, false, "motion")
-									}
-								}
+						// Trigger motion-based recording — never in continuous mode
+						// (plan.TriggerRecording is false there).
+						if plan.TriggerRecording {
+							dataToPass := models.MotionDataPartial{
+								Timestamp:       time.Now().Unix(),
+								NumberOfChanges: changesToReturn,
+								Rectangle:       motionRectangle,
 							}
-
-							// Trigger motion-based recording — but NOT in continuous mode:
-							// there the recorder runs the continuous branch and does not
-							// drain HandleMotion, so a (blocking) send would hang the motion
-							// loop. In continuous mode we only publish the motion event above
-							// for the live-view overlay.
-							if config.Capture.Recording != "false" && !continuousMode {
-								dataToPass := models.MotionDataPartial{
-									Timestamp:       time.Now().Unix(),
-									NumberOfChanges: changesToReturn,
-									Rectangle:       motionRectangle,
-								}
-								if !communication.TrySendMotion(dataToPass) {
-									log.Warn("computervision.main.ProcessMotion(): motion channel unavailable or full, dropping recording trigger")
-								}
+							if !communication.TrySendMotion(dataToPass) {
+								log.Warn("computervision.main.ProcessMotion(): motion channel unavailable or full, dropping recording trigger")
 							}
 						}
 					}
-
-					imageArray[0] = imageArray[1]
-					imageArray[1] = imageArray[2]
-					i++
 				}
+
+				imageArray[0] = imageArray[1]
+				imageArray[1] = imageArray[2]
 			}
 
 			if img != nil {

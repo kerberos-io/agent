@@ -267,7 +267,7 @@ func TestMoveToPositionSendsConfiguredSpeed(t *testing.T) {
 	fake := &fakePTZDevice{target: target}
 	dev := newFakePTZDevice(t, fake)
 
-	if err := MoveToPosition(dev, testPTZConfigurations(), "profile_1", target.Pan, target.Tilt, target.Zoom, 0.75); err != nil {
+	if err := MoveToPosition(dev, testPTZConfigurations(), "profile_1", target.Pan, target.Tilt, target.Zoom, false, 0.75); err != nil {
 		t.Fatalf("MoveToPosition() error = %v", err)
 	}
 	bodies := fake.recorded()
@@ -277,6 +277,60 @@ func TestMoveToPositionSendsConfiguredSpeed(t *testing.T) {
 	want := `<tptz:Speed><onvif:PanTilt x="0.75" y="0.75"></onvif:PanTilt><onvif:Zoom x="0.75"></onvif:Zoom></tptz:Speed>`
 	if speedElement(t, bodies[0]) != want {
 		t.Fatalf("AbsoluteMove body = %s, want speed %s", bodies[0], want)
+	}
+	if !strings.Contains(compactXML(bodies[0]), `<Zoom x="0.2" space="`+testZoomPositionSpace+`">`) {
+		t.Fatalf("AbsoluteMove body = %s, want zoom position", bodies[0])
+	}
+}
+
+func TestAbsoluteMoveRequestKeepZoomOmitsZoom(t *testing.T) {
+	request := absoluteMoveRequest(testAbsolutePTZConfiguration(), "profile_1",
+		ptzTarget{Pan: 0.25, Tilt: -0.5, Zoom: 0.1, KeepZoom: true}, 0.5)
+
+	encoded, err := xml.Marshal(request)
+	if err != nil {
+		t.Fatalf("xml.Marshal() error = %v", err)
+	}
+	body := string(encoded)
+	wantPosition := `<tptz:Position><PanTilt x="0.25" y="-0.5" space="` + testPanTiltPositionSpace + `"></PanTilt></tptz:Position>`
+	if !strings.Contains(body, wantPosition) {
+		t.Fatalf("AbsoluteMove XML = %s, want position %s", body, wantPosition)
+	}
+	wantSpeed := `<tptz:Speed><onvif:PanTilt x="0.5" y="0.5"></onvif:PanTilt></tptz:Speed>`
+	if speed := speedElement(t, body); speed != wantSpeed {
+		t.Fatalf("speed = %s, want %s", speed, wantSpeed)
+	}
+	if strings.Contains(body, "Zoom") {
+		t.Fatalf("AbsoluteMove XML = %s, want no zoom position or speed", body)
+	}
+}
+
+func TestMoveToPositionKeepZoomSendsPanTiltOnly(t *testing.T) {
+	// The camera is at zoom 0.6 and keeps it; the payload asks for zoom 0.2,
+	// which keepZoom ignores. The pan/tilt readback alone confirms the move.
+	fake := &fakePTZDevice{
+		position: ptzTarget{Pan: -0.1, Tilt: 0, Zoom: 0.6},
+		target:   ptzTarget{Pan: 0.5, Tilt: 0.25, Zoom: 0.6},
+	}
+	dev := newFakePTZDevice(t, fake)
+
+	if err := MoveToPosition(dev, testPTZConfigurations(), "profile_1", 0.5, 0.25, 0.2, true, 0.75); err != nil {
+		t.Fatalf("MoveToPosition() error = %v", err)
+	}
+	bodies := fake.recorded()
+	if len(bodies) != 1 {
+		t.Fatalf("PTZ requests = %d, want 1 AbsoluteMove and no stop or continuous move: %v", len(bodies), bodies)
+	}
+	body := compactXML(bodies[0])
+	if !strings.Contains(body, `<PanTilt x="0.5" y="0.25" space="`+testPanTiltPositionSpace+`">`) {
+		t.Fatalf("AbsoluteMove body = %s, want pan/tilt position", body)
+	}
+	want := `<tptz:Speed><onvif:PanTilt x="0.75" y="0.75"></onvif:PanTilt></tptz:Speed>`
+	if speedElement(t, body) != want {
+		t.Fatalf("AbsoluteMove body = %s, want speed %s", body, want)
+	}
+	if strings.Contains(body, "Zoom") {
+		t.Fatalf("AbsoluteMove body = %s, want no zoom position or speed", body)
 	}
 }
 
@@ -302,7 +356,7 @@ func TestAbsoluteMoveRetriesWithoutSpeedWhenRejected(t *testing.T) {
 	fake := &fakePTZDevice{target: target, rejectSpeed: true}
 	dev := newFakePTZDevice(t, fake)
 
-	if err := MoveToPosition(dev, testPTZConfigurations(), "profile_1", target.Pan, target.Tilt, target.Zoom, 0.5); err != nil {
+	if err := MoveToPosition(dev, testPTZConfigurations(), "profile_1", target.Pan, target.Tilt, target.Zoom, false, 0.5); err != nil {
 		t.Fatalf("MoveToPosition() error = %v", err)
 	}
 	bodies := fake.recorded()

@@ -584,7 +584,7 @@ func RunAgent(parent context.Context, configDirectory string, configuration *mod
 	// Stops when the agent's shared context is cancelled. The function
 	// is a no-op if ONVIFMotion is not enabled.
 	registerTask("onvif-events", lifecycle.TaskPolicy{}, func(taskContext context.Context) error {
-		onvif.HandleONVIFEventStream(taskContext, configuration, communication)
+		onvif.HandleONVIFEventStream(taskContext, configuration, communication, mqttClient)
 		return nil
 	})
 

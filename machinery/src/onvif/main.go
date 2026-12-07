@@ -163,7 +163,17 @@ func HandleONVIFActions(configuration *models.Configuration, communication *mode
 						// Log functions
 						log.Debug("onvif.HandleONVIFActions(): functions: " + strings.Join(functions, ", "))
 
-						err = MoveToPosition(device, configurations, token, x, y, z, cameraConfiguration.ONVIFPTZSpeed)
+						keepZoom := ptzAction.KeepZoom
+						if keepZoom {
+							log.WithFields(log.Fields{
+								"component": "onvif",
+								"operation": "move_to_position",
+								"event":     "ptz_keep_zoom",
+								"zoom":      z,
+							}).Debug("Pan/tilt-only move: keeping the camera's zoom, ignoring the requested zoom")
+						}
+
+						err = MoveToPosition(device, configurations, token, x, y, z, keepZoom, cameraConfiguration.ONVIFPTZSpeed)
 						if err != nil {
 							log.Error("onvif.HandleONVIFActions() - MoveToPosition: " + err.Error())
 						} else {
@@ -506,21 +516,31 @@ func absolutePanTiltMove(device *onvif.Device, configuration xsdonvif.PTZConfigu
 // configuration's default absolute spaces; the speed carries no space, so the
 // camera applies its default speed space (the generic 0-1 speed space on
 // practically every camera).
+//
+// With target.KeepZoom the position and the speed carry pan/tilt only: ONVIF
+// leaves an axis that is left out of an AbsoluteMove where it is, so the
+// camera's zoom is not touched.
 func absoluteMoveRequest(configuration xsdonvif.PTZConfiguration, token xsdonvif.ReferenceToken, target ptzTarget, speed float64) ptz.AbsoluteMove {
+	position := xsdonvif.PTZVector{
+		PanTilt: &xsdonvif.Vector2D{
+			X:     target.Pan,
+			Y:     target.Tilt,
+			Space: configuration.DefaultAbsolutePantTiltPositionSpace,
+		},
+		Zoom: &xsdonvif.Vector1D{
+			X:     target.Zoom,
+			Space: configuration.DefaultAbsoluteZoomPositionSpace,
+		},
+	}
+	moveSpeed := ptzSpeed(speed)
+	if target.KeepZoom {
+		position.Zoom = nil
+		moveSpeed.Zoom = nil
+	}
 	return ptz.AbsoluteMove{
 		ProfileToken: token,
-		Position: xsdonvif.PTZVector{
-			PanTilt: &xsdonvif.Vector2D{
-				X:     target.Pan,
-				Y:     target.Tilt,
-				Space: configuration.DefaultAbsolutePantTiltPositionSpace,
-			},
-			Zoom: &xsdonvif.Vector1D{
-				X:     target.Zoom,
-				Space: configuration.DefaultAbsoluteZoomPositionSpace,
-			},
-		},
-		Speed: ptzSpeed(speed),
+		Position:     position,
+		Speed:        moveSpeed,
 	}
 }
 
@@ -572,6 +592,10 @@ type ptzTarget struct {
 	Pan  float64
 	Tilt float64
 	Zoom float64
+	// KeepZoom moves pan/tilt only: Zoom is ignored, left out of the
+	// AbsoluteMove, not verified and never corrected by the continuous
+	// fallback.
+	KeepZoom bool
 }
 
 type ptzVelocity struct {
@@ -673,8 +697,9 @@ func (client *devicePTZMoveClient) Stop() error {
 
 // MoveToPosition moves to an absolute position at the given PTZ speed (see
 // models.NormalizePTZSpeed) and verifies it, falling back to continuous moves
-// capped at that speed.
-func MoveToPosition(device *onvif.Device, configuration ptz.GetConfigurationsResponse, token xsdonvif.ReferenceToken, pan float64, tilt float64, zoom float64, speed float64) error {
+// capped at that speed. With keepZoom only pan and tilt are moved and
+// verified; zoom is ignored and the camera keeps its current zoom.
+func MoveToPosition(device *onvif.Device, configuration ptz.GetConfigurationsResponse, token xsdonvif.ReferenceToken, pan float64, tilt float64, zoom float64, keepZoom bool, speed float64) error {
 	if len(configuration.PTZConfiguration) == 0 {
 		return errors.New("camera returned no PTZ configuration")
 	}
@@ -693,7 +718,11 @@ func MoveToPosition(device *onvif.Device, configuration ptz.GetConfigurationsRes
 			ptzConfiguration.DefaultContinuousZoomVelocitySpace != nil,
 	}
 	logPTZMoveSpeed("move_to_position", speed)
-	return moveToPosition(client, support, ptzTarget{Pan: pan, Tilt: tilt, Zoom: zoom}, ptzMoveOptionsForSpeed(speed))
+	target := ptzTarget{Pan: pan, Tilt: tilt, Zoom: zoom, KeepZoom: keepZoom}
+	if keepZoom {
+		target.Zoom = 0
+	}
+	return moveToPosition(client, support, target, ptzMoveOptionsForSpeed(speed))
 }
 
 // AbsolutePanTiltMoveFake preserves the continuous-move compatibility path for callers that explicitly request it.
@@ -853,14 +882,19 @@ func moveContinuouslyToPTZTarget(client ptzMoveClient, target ptzTarget, options
 	}
 }
 
+// ptzTargetError returns the per-axis distance to the target. With
+// target.KeepZoom the zoom delta is always zero, so zoom never counts towards
+// reaching the target and the continuous fallback never moves it.
 func ptzTargetError(position xsdonvif.PTZVector, target ptzTarget, options ptzMoveOptions) (ptzVelocity, float64, bool, error) {
-	if position.PanTilt == nil || position.Zoom == nil {
+	if position.PanTilt == nil || (position.Zoom == nil && !target.KeepZoom) {
 		return ptzVelocity{}, 0, false, errors.New("camera returned an incomplete PTZ position")
 	}
 	delta := ptzVelocity{
 		Pan:  target.Pan - position.PanTilt.X,
 		Tilt: target.Tilt - position.PanTilt.Y,
-		Zoom: target.Zoom - position.Zoom.X,
+	}
+	if !target.KeepZoom {
+		delta.Zoom = target.Zoom - position.Zoom.X
 	}
 	reached := math.Abs(delta.Pan) <= options.PanTolerance &&
 		math.Abs(delta.Tilt) <= options.TiltTolerance &&

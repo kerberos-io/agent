@@ -284,10 +284,9 @@ func HasMQTTClientModified(configuration *models.Configuration) bool {
 // - [SUBSCRIPTION] kerberos/agent/{hubkey} 		(hub -> agent)
 // - [PUBLISH] kerberos/hub/{hubkey}  		(agent -> hub)
 //
-// !!! LEGACY METHODS BELOW, WE SHOULD LEVERAGE THE ABOVE METHOD!
-// [PUBlISH]
-// Next to subscribing to various topics, we'll also publish messages to various topics, find a list of available Publish methods.
-// - kerberos/{hubkey}/device/{devicekey}/motion: a motion signal
+// Motion events are published on kerberos/hub/{hubkey} as action "motion"
+// (see the motion package); without a hub key, the plain string "motion" goes
+// to kerberos/agent/{devicekey}.
 
 func ConfigureMQTT(configDirectory string, configuration *models.Configuration, communication *models.Communication) mqtt.Client {
 	installRemoteAccessHook()
