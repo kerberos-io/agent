@@ -426,13 +426,16 @@ func newS3CompatibleClient(endpoint string, settings *models.S3Compat, wrap func
 		return nil, err
 	}
 
+	insecure := endpointURL.Scheme == "https" && os.Getenv("AGENT_TLS_INSECURE") == "true"
 	httpClient := awshttp.NewBuildableClient()
-	if endpointURL.Scheme == "https" && os.Getenv("AGENT_TLS_INSECURE") == "true" {
+	if insecure {
+		tlsConfig := &tls.Config{}
+		if defaults := httpClient.GetTransport().TLSClientConfig; defaults != nil {
+			tlsConfig = defaults.Clone()
+		}
+		tlsConfig.InsecureSkipVerify = true
 		httpClient = httpClient.WithTransportOptions(func(transport *http.Transport) {
-			if transport.TLSClientConfig == nil {
-				transport.TLSClientConfig = &tls.Config{}
-			}
-			transport.TLSClientConfig.InsecureSkipVerify = true
+			transport.TLSClientConfig = tlsConfig
 		})
 	}
 
