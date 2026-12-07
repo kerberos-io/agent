@@ -414,7 +414,7 @@ Notes:
 | `AGENT_DROPBOX_ACCESS_TOKEN`                | The Access Token from your Dropbox app, that is used to leverage the Dropbox SDK.               | ""                             |
 | `AGENT_DROPBOX_DIRECTORY`                   | The directory, in Dropbox, where the recordings will be stored.                                 | ""                             |
 | `AGENT_S3COMPATIBLE_ENDPOINT`               | URL of the S3 API, with scheme and, if needed, port, e.g. `https://s3.eu-west-1.amazonaws.com`. | ""                             |
-| `AGENT_S3COMPATIBLE_REGION`                 | Region of the bucket. When empty, the region is looked up from the bucket.                      | ""                             |
+| `AGENT_S3COMPATIBLE_REGION`                 | Region of the bucket. When empty, it is looked up from the bucket on AWS S3, and `us-east-1` is used for other endpoints. | ""                             |
 | `AGENT_S3COMPATIBLE_BUCKET`                 | The existing bucket where the recordings will be stored.                                        | ""                             |
 | `AGENT_S3COMPATIBLE_ACCESS_KEY`             | The access key of the storage account.                                                          | ""                             |
 | `AGENT_S3COMPATIBLE_SECRET_KEY`             | The secret key of the storage account.                                                          | ""                             |
@@ -613,15 +613,15 @@ docker run -p 80:80 --name mycamera \
   endpoints, which self-hosted servers accept without a wildcard DNS name. Set
   `path` to always use path-style requests, or `virtual` for a provider that
   only accepts virtual-hosted-style requests. `virtual` needs an endpoint with
-  a host name, not an IP address. Set the region as well in that case: without
-  it, the Agent looks the region up with a path-style request.
-- Some newer AWS regions, such as `eu-central-2` or `ap-southeast-3`, are not
-  supported yet: the S3 client library the Agent uses does not know them and
-  sends their requests to `us-east-1`.
+  a host name, not an IP address. Bucket names that cannot be part of a host
+  name, such as names with dots, are always addressed path-style.
+- When `AGENT_S3COMPATIBLE_REGION` is empty, the Agent looks up the region of
+  an AWS S3 bucket with an anonymous request, and signs requests to other
+  endpoints for `us-east-1`. Set the region if your provider expects another
+  one.
 - The bucket must already exist. The access key only needs permission to put
-  objects (`s3:PutObject`) in the bucket. When `AGENT_S3COMPATIBLE_REGION` is
-  empty, the Agent asks the bucket for its region and uses `us-east-1` if that
-  is not allowed.
+  objects (`s3:PutObject`) in the bucket. Recordings larger than 5 MiB are sent
+  as a multipart upload, which the same permission allows.
 - Recordings are stored as
   `<directory>/yyyy/mm/dd/<timestamp>-<deviceKey>.mp4`, the same layout as the
   other uploaders (see [Recording file structure](README-FILE-STRUCTURE.md)).

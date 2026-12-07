@@ -5,22 +5,27 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/gin-gonic/gin"
 	"github.com/kerberos-io/agent/machinery/src/models"
 	"github.com/kerberos-io/agent/machinery/src/utils"
-	"github.com/minio/minio-go/v6"
-	"github.com/minio/minio-go/v6/pkg/credentials"
-	"github.com/minio/minio-go/v6/pkg/s3utils"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -33,6 +38,21 @@ const (
 	s3AddressingStylePath    = "path"
 	s3AddressingStyleVirtual = "virtual"
 )
+
+// s3CompatibleDefaultRegion is the region requests are signed for when no
+// region is configured and the endpoint is not AWS S3. S3-compatible storage
+// generally accepts it.
+const s3CompatibleDefaultRegion = "us-east-1"
+
+// awsS3Host matches the host names of AWS S3 endpoints, for example
+// s3.amazonaws.com, s3.eu-west-1.amazonaws.com, s3-eu-west-1.amazonaws.com,
+// s3.dualstack.eu-west-1.amazonaws.com or s3.cn-north-1.amazonaws.com.cn.
+var awsS3Host = regexp.MustCompile(`^s3([.-][a-z0-9-]+)*\.amazonaws\.com(\.cn)?$`)
+
+// s3BucketName matches valid bucket names. Besides the characters AWS S3
+// allows, uppercase letters, underscores and colons are accepted, because
+// older AWS buckets and some S3-compatible storage use them.
+var s3BucketName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{1,61}[A-Za-z0-9]$`)
 
 // s3CompatibleVerifyTimeout bounds a persistence verification, so the settings
 // page does not wait minutes for an endpoint that does not answer. It is a
@@ -52,7 +72,7 @@ func UploadS3Compatible(configuration *models.Configuration, fileName string) (b
 	config := configuration.Config
 
 	err := validateS3CompatibleSettings(config.S3Compatible)
-	var client *minio.Client
+	var client *s3.Client
 	if err == nil {
 		client, err = newS3CompatibleClient(config.S3Compatible.Endpoint, config.S3Compatible, nil)
 	}
@@ -95,17 +115,32 @@ func UploadS3Compatible(configuration *models.Configuration, fileName string) (b
 	objectName := s3CompatibleRecordingObjectName(settings.Directory, deviceKey, startRecording)
 
 	log.Info("UploadS3Compatible: Upload started for " + fileName)
-	n, err := client.PutObject(bucket, objectName, file, fileInfo.Size(), minio.PutObjectOptions{
-		ContentType:  "video/mp4",
-		UserMetadata: userMetadata,
-	})
+	ctx := context.Background()
+	region, err := s3CompatibleRegion(ctx, client, settings.Endpoint, settings)
+	if err == nil {
+		// Recordings larger than one part are sent as a multipart upload. The
+		// uploader reads each part from the file while sending it, instead of
+		// buffering parts in memory as transfermanager does, which keeps memory
+		// use low on small devices.
+		uploader := manager.NewUploader(client, func(u *manager.Uploader) {
+			u.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+			u.ClientOptions = append(u.ClientOptions, withS3Region(region))
+		})
+		_, err = uploader.Upload(ctx, &s3.PutObjectInput{
+			Bucket:      aws.String(bucket),
+			Key:         aws.String(objectName),
+			Body:        file,
+			ContentType: aws.String("video/mp4"),
+			Metadata:    userMetadata,
+		})
+	}
 	if err != nil {
 		msg := "UploadS3Compatible: Uploading Failed, " + err.Error()
 		log.Error(msg)
 		return false, true, errors.New(msg)
 	}
 
-	log.Info("UploadS3Compatible: Upload Finished, " + strconv.FormatInt(n, 10) + " bytes uploaded to " + bucket + "/" + objectName)
+	log.Info("UploadS3Compatible: Upload Finished, " + strconv.FormatInt(fileInfo.Size(), 10) + " bytes uploaded to " + bucket + "/" + objectName)
 	return true, true, nil
 }
 
@@ -151,16 +186,28 @@ func VerifyS3Compatible(config models.Config, configuredEndpoint string, c *gin.
 	}
 
 	objectName := path.Join(s3CompatibleDirectory(settings.Directory), s3CompatibleTestObject)
-	_, err = client.PutObjectWithContext(ctx, bucket, objectName, bytes.NewReader(TestFile), int64(len(TestFile)), minio.PutObjectOptions{
-		ContentType: "video/mp4",
-	})
+	region, err := s3CompatibleRegion(ctx, client, endpoint, settings)
+	if err == nil {
+		_, err = client.PutObject(ctx, &s3.PutObjectInput{
+			Bucket:      aws.String(bucket),
+			Key:         aws.String(objectName),
+			Body:        bytes.NewReader(TestFile),
+			ContentType: aws.String("video/mp4"),
+		}, withS3Region(region))
+	}
 	if err != nil {
-		errResponse := minio.ToErrorResponse(err)
+		var apiErr smithy.APIError
+		var bucketNotFound manager.BucketNotFound
+		var responseErr *awshttp.ResponseError
+		statusCode := 0
+		if errors.As(err, &responseErr) {
+			statusCode = responseErr.HTTPStatusCode()
+		}
 		switch {
-		case errResponse.Code == "NoSuchBucket":
+		case errors.As(err, &bucketNotFound) || (errors.As(err, &apiErr) && apiErr.ErrorCode() == "NoSuchBucket"):
 			fail("The bucket " + bucket + " does not exist, create it before uploading recordings.")
-		case isFollowedRedirect(errResponse.StatusCode):
-			fail("The endpoint answered with a redirect (" + strconv.Itoa(errResponse.StatusCode) + " " + http.StatusText(errResponse.StatusCode) + "). Redirects to another address are not followed, so set the endpoint to the address of the S3 API.")
+		case isFollowedRedirect(statusCode):
+			fail("The endpoint answered with a redirect (" + strconv.Itoa(statusCode) + " " + http.StatusText(statusCode) + "). Redirects to another address are not followed, so set the endpoint to the address of the S3 API.")
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			fail("The endpoint did not complete the test upload within " + s3CompatibleVerifyTimeout.String() + ".")
 		case transport.firstError() != nil:
@@ -190,22 +237,18 @@ func validateS3CompatibleSettings(settings *models.S3Compat) error {
 	if strings.TrimSpace(settings.Endpoint) == "" {
 		return errors.New("the endpoint is missing")
 	}
-	host, _, err := s3CompatibleEndpoint(settings.Endpoint)
+	endpoint, err := s3CompatibleEndpoint(settings.Endpoint)
 	if err != nil {
 		return err
 	}
-	lookup, err := s3BucketLookup(settings.AddressingStyle)
-	if err != nil {
+	if _, err := s3UsePathStyle(settings.AddressingStyle, endpoint); err != nil {
 		return err
-	}
-	if lookup == minio.BucketLookupDNS && net.ParseIP((&url.URL{Host: host}).Hostname()) != nil {
-		return errors.New("the virtual addressing style needs an endpoint with a host name, not an IP address")
 	}
 	bucket := strings.TrimSpace(settings.Bucket)
 	if bucket == "" {
 		return errors.New("the bucket is missing")
 	}
-	if err := s3utils.CheckValidBucketName(bucket); err != nil {
+	if err := checkS3BucketName(bucket); err != nil {
 		return errors.New("the bucket name is invalid: " + err.Error())
 	}
 	if settings.AccessKey == "" || settings.SecretKey == "" {
@@ -214,52 +257,106 @@ func validateS3CompatibleSettings(settings *models.S3Compat) error {
 	return nil
 }
 
-// s3CompatibleEndpoint splits an endpoint URL such as
-// "https://s3.example.com:9000" into the host (with port) the client expects
-// and whether TLS is used.
-func s3CompatibleEndpoint(endpoint string) (string, bool, error) {
+// checkS3BucketName reports why a bucket name is not valid.
+func checkS3BucketName(bucket string) error {
+	switch {
+	case !s3BucketName.MatchString(bucket):
+		return errors.New("it must be 3 to 63 letters, digits, dots, hyphens, underscores or colons, and start and end with a letter or digit")
+	case strings.Contains(bucket, "..") || strings.Contains(bucket, ".-") || strings.Contains(bucket, "-."):
+		return errors.New("a dot may not be next to another dot or a hyphen")
+	case net.ParseIP(bucket) != nil:
+		return errors.New("it may not be an IP address")
+	}
+	return nil
+}
+
+// s3CompatibleEndpoint parses an endpoint URL such as
+// "https://s3.example.com:9000" and returns it without a trailing slash. The
+// scheme selects whether TLS is used.
+func s3CompatibleEndpoint(endpoint string) (*url.URL, error) {
 	invalid := errors.New("the endpoint must be a URL such as https://s3.example.com:9000, without a path")
 	u, err := url.Parse(strings.TrimSpace(endpoint))
 	if err != nil {
-		return "", false, invalid
+		return nil, invalid
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", false, invalid
+		return nil, invalid
 	}
 	if u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return "", false, invalid
+		return nil, invalid
 	}
-	return u.Host, u.Scheme == "https", nil
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
 }
 
-// s3BucketLookup maps the configured addressing style onto the bucket lookup
-// of the client. An empty style means "auto": virtual-hosted-style requests for
-// AWS S3 endpoints and path-style requests for all other endpoints.
-func s3BucketLookup(style string) (minio.BucketLookupType, error) {
+// isAWSS3Endpoint reports whether the endpoint is AWS S3.
+func isAWSS3Endpoint(endpoint *url.URL) bool {
+	return awsS3Host.MatchString(strings.ToLower(endpoint.Hostname()))
+}
+
+// s3UsePathStyle maps the configured addressing style onto the path-style
+// setting of the client. An empty style means "auto": virtual-hosted-style
+// requests for AWS S3 endpoints and path-style requests for all other
+// endpoints.
+func s3UsePathStyle(style string, endpoint *url.URL) (bool, error) {
 	switch strings.ToLower(strings.TrimSpace(style)) {
 	case "", s3AddressingStyleAuto:
-		return minio.BucketLookupAuto, nil
+		return !isAWSS3Endpoint(endpoint), nil
 	case s3AddressingStylePath:
-		return minio.BucketLookupPath, nil
+		return true, nil
 	case s3AddressingStyleVirtual:
-		return minio.BucketLookupDNS, nil
+		if net.ParseIP(endpoint.Hostname()) != nil {
+			return false, errors.New("the virtual addressing style needs an endpoint with a host name, not an IP address")
+		}
+		return false, nil
 	}
-	return minio.BucketLookupAuto, errors.New("the addressing style must be auto, path or virtual")
+	return false, errors.New("the addressing style must be auto, path or virtual")
+}
+
+// s3CompatibleRegion returns the region that requests for the bucket are signed
+// for: the configured region, or else the region of the bucket for AWS S3 and
+// us-east-1 for other endpoints. The region of an AWS S3 bucket is looked up
+// with an anonymous HEAD request, so the access key needs no extra permission.
+func s3CompatibleRegion(ctx context.Context, client *s3.Client, endpoint string, settings *models.S3Compat) (string, error) {
+	if region := strings.TrimSpace(settings.Region); region != "" {
+		return region, nil
+	}
+	endpointURL, err := s3CompatibleEndpoint(endpoint)
+	if err != nil {
+		return "", err
+	}
+	if !isAWSS3Endpoint(endpointURL) {
+		return s3CompatibleDefaultRegion, nil
+	}
+	bucket := strings.TrimSpace(settings.Bucket)
+	region, err := manager.GetBucketRegion(ctx, client, bucket)
+	if err != nil {
+		return "", fmt.Errorf("could not look up the region of bucket %s: %w", bucket, err)
+	}
+	if region == "" {
+		return s3CompatibleDefaultRegion, nil
+	}
+	return region, nil
+}
+
+// withS3Region signs a request for the given region.
+func withS3Region(region string) func(*s3.Options) {
+	return func(options *s3.Options) {
+		options.Region = region
+	}
 }
 
 // s3CompatibleVerifyTransport is the transport of the client used by
 // VerifyS3Compatible.
 //
-//   - Redirects: minio-go follows redirects. It signs the redirected request
-//     for the new host and keeps using that host for later requests and
-//     retries, so a redirect from the saved endpoint would send the credentials
-//     from the request to a host that was never saved. The Location header of
-//     a redirect to another scheme or host is therefore removed, and the HTTP
-//     client hands the redirect to minio-go as an error response instead of
-//     following it.
-//   - Deadline: minio-go sends the bucket region lookup without the context of
-//     the upload, so the verification context is applied to every request.
-//   - Errors: minio-go retries a request that got no response, waiting longer
+//   - Redirects: the HTTP client follows redirects with the signed request and
+//     its body, so a redirect from the saved endpoint would send the upload and
+//     the request headers to a host that was never saved. The Location header
+//     of a redirect to another scheme or host is therefore removed, and the
+//     HTTP client hands the redirect to the SDK as an error response instead
+//     of following it.
+//   - Deadline: the verification context is applied to every request, so the
+//     deadline also covers the bucket region lookup and every retry.
+//   - Errors: the SDK retries a request that got no response, waiting longer
 //     each time, and when the deadline stops the retries it only reports the
 //     deadline. The first such error, for example a refused connection or an
 //     untrusted certificate, is kept and cancels the verification, so it is
@@ -313,49 +410,52 @@ func isFollowedRedirect(statusCode int) bool {
 }
 
 // newS3CompatibleClient creates a client for the given endpoint URL, using the
-// region, addressing style and credentials from settings. AGENT_TLS_INSECURE
-// skips certificate verification, as it does for the other storage providers.
-// When wrap is not nil, the client sends its requests through the transport it
+// addressing style and credentials from settings. Requests are signed for the
+// configured region, or for us-east-1 when it is empty; s3CompatibleRegion
+// returns the region to use for the bucket. AGENT_TLS_INSECURE skips
+// certificate verification, as it does for the other storage providers. When
+// wrap is not nil, the client sends its requests through the transport it
 // returns.
-func newS3CompatibleClient(endpoint string, settings *models.S3Compat, wrap func(http.RoundTripper) http.RoundTripper) (*minio.Client, error) {
-	host, secure, err := s3CompatibleEndpoint(endpoint)
+func newS3CompatibleClient(endpoint string, settings *models.S3Compat, wrap func(http.RoundTripper) http.RoundTripper) (*s3.Client, error) {
+	endpointURL, err := s3CompatibleEndpoint(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	lookup, err := s3BucketLookup(settings.AddressingStyle)
-	if err != nil {
-		return nil, err
-	}
-
-	client, err := minio.NewWithOptions(host, &minio.Options{
-		Creds:        credentials.NewStaticV4(settings.AccessKey, settings.SecretKey, ""),
-		Secure:       secure,
-		Region:       strings.TrimSpace(settings.Region),
-		BucketLookup: lookup,
-	})
+	usePathStyle, err := s3UsePathStyle(settings.AddressingStyle, endpointURL)
 	if err != nil {
 		return nil, err
 	}
 
-	insecure := secure && os.Getenv("AGENT_TLS_INSECURE") == "true"
-	if insecure || wrap != nil {
-		transport, err := minio.DefaultTransport(secure)
-		if err != nil {
-			return nil, err
-		}
-		if httpTransport, ok := transport.(*http.Transport); ok && insecure {
-			if httpTransport.TLSClientConfig == nil {
-				httpTransport.TLSClientConfig = &tls.Config{}
+	httpClient := awshttp.NewBuildableClient()
+	if endpointURL.Scheme == "https" && os.Getenv("AGENT_TLS_INSECURE") == "true" {
+		httpClient = httpClient.WithTransportOptions(func(transport *http.Transport) {
+			if transport.TLSClientConfig == nil {
+				transport.TLSClientConfig = &tls.Config{}
 			}
-			httpTransport.TLSClientConfig.InsecureSkipVerify = true
-		}
-		if wrap != nil {
-			transport = wrap(transport)
-		}
-		client.SetCustomTransport(transport)
+			transport.TLSClientConfig.InsecureSkipVerify = true
+		})
 	}
 
-	return client, nil
+	options := s3.Options{
+		BaseEndpoint: aws.String(endpointURL.String()),
+		UsePathStyle: usePathStyle,
+		Region:       s3CompatibleDefaultRegion,
+		Credentials:  credentials.NewStaticCredentialsProvider(settings.AccessKey, settings.SecretKey, ""),
+		HTTPClient:   httpClient,
+		// Recent SDK versions can add a CRC32 checksum to every upload, which
+		// several S3-compatible stores reject, so checksums are only sent and
+		// validated when an operation requires them. The uploader in
+		// UploadS3Compatible has a setting of its own for this.
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
+	}
+	if region := strings.TrimSpace(settings.Region); region != "" {
+		options.Region = region
+	}
+	if wrap != nil {
+		options.HTTPClient = &http.Client{Transport: wrap(httpClient.GetTransport())}
+	}
+	return s3.New(options), nil
 }
 
 // s3CompatibleDirectory normalises the configured directory into an object key

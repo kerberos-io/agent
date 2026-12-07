@@ -220,7 +220,8 @@ type Dropbox struct {
 // as MinIO, Ceph, Garage, Wasabi, Backblaze B2 or Cloudflare R2. Endpoint is
 // the URL of the S3 API including the scheme, for example
 // "https://s3.eu-west-1.amazonaws.com". Region is optional; when empty it is
-// looked up from the bucket.
+// looked up from the bucket on AWS S3, and us-east-1 is used for other
+// endpoints.
 type S3Compat struct {
 	Endpoint  string `json:"endpoint,omitempty" bson:"endpoint,omitempty"`
 	Region    string `json:"region,omitempty" bson:"region,omitempty"`

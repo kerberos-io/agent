@@ -2,21 +2,31 @@ package cloud
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/gin-gonic/gin"
 	"github.com/kerberos-io/agent/machinery/src/models"
-	"github.com/minio/minio-go/v6"
 )
 
 type fakeS3Request struct {
@@ -45,11 +55,6 @@ func newFakeS3(t *testing.T, useTLS bool, status int, responseBody string) (*htt
 			body:   body,
 		})
 		mu.Unlock()
-		if r.Method == http.MethodGet && r.URL.Query().Has("location") {
-			w.Header().Set("Content-Type", "application/xml")
-			_, _ = io.WriteString(w, `<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">eu-west-1</LocationConstraint>`)
-			return
-		}
 		if status == http.StatusOK {
 			w.Header().Set("ETag", `"0123456789abcdef"`)
 		} else {
@@ -99,39 +104,64 @@ func withRecordingCheckpoint(t *testing.T, fileName string, metadata models.Reco
 func TestS3CompatibleEndpoint(t *testing.T) {
 	tests := []struct {
 		endpoint string
-		host     string
-		secure   bool
-		valid    bool
+		want     string
 	}{
-		{"https://s3.example.com:9000", "s3.example.com:9000", true, true},
-		{"http://192.168.1.10:9000/", "192.168.1.10:9000", false, true},
-		{" https://s3.eu-central-1.wasabisys.com ", "s3.eu-central-1.wasabisys.com", true, true},
-		{"http://[::1]:9000", "[::1]:9000", false, true},
-		{"s3.example.com:9000", "", false, false},
-		{"192.168.1.10:9000", "", false, false},
-		{"ftp://s3.example.com", "", false, false},
-		{"https://s3.example.com/recordings", "", false, false},
-		{"https://s3.example.com/?versioning", "", false, false},
-		{"https://user:password@s3.example.com", "", false, false},
-		{"https://", "", false, false},
-		{"", "", false, false},
+		{"https://s3.example.com:9000", "https://s3.example.com:9000"},
+		{"http://192.168.1.10:9000/", "http://192.168.1.10:9000"},
+		{" https://s3.eu-central-1.wasabisys.com ", "https://s3.eu-central-1.wasabisys.com"},
+		{"http://[::1]:9000", "http://[::1]:9000"},
+		{"s3.example.com:9000", ""},
+		{"192.168.1.10:9000", ""},
+		{"ftp://s3.example.com", ""},
+		{"https://s3.example.com/recordings", ""},
+		{"https://s3.example.com/?versioning", ""},
+		{"https://user:password@s3.example.com", ""},
+		{"https://", ""},
+		{"", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.endpoint, func(t *testing.T) {
-			host, secure, err := s3CompatibleEndpoint(tt.endpoint)
-			if !tt.valid {
+			endpoint, err := s3CompatibleEndpoint(tt.endpoint)
+			if tt.want == "" {
 				if err == nil {
-					t.Fatalf("s3CompatibleEndpoint(%q) = %q, %v, want an error", tt.endpoint, host, secure)
+					t.Fatalf("s3CompatibleEndpoint(%q) = %q, want an error", tt.endpoint, endpoint)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("s3CompatibleEndpoint(%q) error = %v", tt.endpoint, err)
 			}
-			if host != tt.host || secure != tt.secure {
-				t.Fatalf("s3CompatibleEndpoint(%q) = %q, %v, want %q, %v", tt.endpoint, host, secure, tt.host, tt.secure)
+			if endpoint.String() != tt.want {
+				t.Fatalf("s3CompatibleEndpoint(%q) = %q, want %q", tt.endpoint, endpoint, tt.want)
 			}
 		})
+	}
+}
+
+func TestIsAWSS3Endpoint(t *testing.T) {
+	tests := map[string]bool{
+		"https://s3.amazonaws.com":                        true,
+		"https://s3.eu-west-1.amazonaws.com":              true,
+		"https://s3-eu-west-1.amazonaws.com":              true,
+		"https://s3.dualstack.eu-central-2.amazonaws.com": true,
+		"https://s3-fips.us-gov-west-1.amazonaws.com":     true,
+		"https://s3.cn-north-1.amazonaws.com.cn":          true,
+		"https://S3.EU-WEST-1.AMAZONAWS.COM:443":          true,
+		"https://recordings.s3.amazonaws.com":             false,
+		"https://s3.eu-west-1.amazonaws.com.example.com":  false,
+		"https://s3.example.com":                          false,
+		"https://s3.eu-central-1.wasabisys.com":           false,
+		"https://account.r2.cloudflarestorage.com":        false,
+		"http://192.168.1.10:9000":                        false,
+	}
+	for endpoint, want := range tests {
+		parsed, err := s3CompatibleEndpoint(endpoint)
+		if err != nil {
+			t.Fatalf("s3CompatibleEndpoint(%q) error = %v", endpoint, err)
+		}
+		if got := isAWSS3Endpoint(parsed); got != want {
+			t.Errorf("isAWSS3Endpoint(%q) = %v, want %v", endpoint, got, want)
+		}
 	}
 }
 
@@ -170,6 +200,9 @@ func TestValidateS3CompatibleSettings(t *testing.T) {
 		{"invalid endpoint", &models.S3Compat{Endpoint: "s3:9000", Bucket: "recordings", AccessKey: "a", SecretKey: "s"}, "endpoint must be a URL"},
 		{"bucket", &models.S3Compat{Endpoint: valid.Endpoint, AccessKey: "a", SecretKey: "s"}, "bucket is missing"},
 		{"invalid bucket", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "recordings/front-door", AccessKey: "a", SecretKey: "s"}, "bucket name is invalid"},
+		{"short bucket", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "ab", AccessKey: "a", SecretKey: "s"}, "bucket name is invalid"},
+		{"bucket with dots", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "site..recordings", AccessKey: "a", SecretKey: "s"}, "bucket name is invalid"},
+		{"bucket as IP address", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "192.168.1.10", AccessKey: "a", SecretKey: "s"}, "bucket name is invalid"},
 		{"access key", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "recordings", SecretKey: "s"}, "access key"},
 		{"secret key", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "recordings", AccessKey: "a"}, "secret key"},
 		{"addressing style", &models.S3Compat{Endpoint: valid.Endpoint, Bucket: "recordings", AccessKey: "a", SecretKey: "s", AddressingStyle: "dns"}, "addressing style must be auto, path or virtual"},
@@ -201,11 +234,18 @@ func TestValidateS3CompatibleSettings(t *testing.T) {
 	if err := validateS3CompatibleSettings(&settings); err != nil {
 		t.Fatalf("validateS3CompatibleSettings(path style with IP address) error = %v", err)
 	}
+	for _, bucket := range []string{"rec", "site-1.recordings", "Legacy_Bucket:1"} {
+		settings := valid
+		settings.Bucket = bucket
+		if err := validateS3CompatibleSettings(&settings); err != nil {
+			t.Errorf("validateS3CompatibleSettings(bucket %q) error = %v", bucket, err)
+		}
+	}
 }
 
 // requestURLRecorder answers every request with an empty 200 response and
-// records the URL it was sent to, so the addressing of a request can be
-// checked without contacting its host.
+// records the URL it was sent to without the query, so the addressing of a
+// request can be checked without contacting its host.
 type requestURLRecorder struct {
 	mu   sync.Mutex
 	urls []string
@@ -216,8 +256,10 @@ func (r *requestURLRecorder) RoundTrip(req *http.Request) (*http.Response, error
 		_, _ = io.Copy(io.Discard, req.Body)
 		_ = req.Body.Close()
 	}
+	address := *req.URL
+	address.RawQuery = ""
 	r.mu.Lock()
-	r.urls = append(r.urls, req.URL.String())
+	r.urls = append(r.urls, address.String())
 	r.mu.Unlock()
 	header := http.Header{}
 	header.Set("ETag", `"0123456789abcdef"`)
@@ -231,19 +273,17 @@ func (r *requestURLRecorder) RoundTrip(req *http.Request) (*http.Response, error
 
 func TestS3CompatibleAddressingStyle(t *testing.T) {
 	const object = "site-1/2026/01/02/1767355200123-camera-key.mp4"
-	// minio-go sends requests for AWS S3 to the dual-stack endpoint of the
-	// bucket's region.
-	const aws = "s3.dualstack.eu-west-1.amazonaws.com"
+	const awsHost = "s3.eu-west-1.amazonaws.com"
 	tests := []struct {
 		endpoint string
 		style    string
 		want     string
 	}{
 		// AWS S3 gets virtual-hosted-style requests, unless path is set.
-		{"https://s3.eu-west-1.amazonaws.com", "", "https://recordings." + aws + "/" + object},
-		{"https://s3.eu-west-1.amazonaws.com", "auto", "https://recordings." + aws + "/" + object},
-		{"https://s3.eu-west-1.amazonaws.com", "virtual", "https://recordings." + aws + "/" + object},
-		{"https://s3.eu-west-1.amazonaws.com", "path", "https://" + aws + "/recordings/" + object},
+		{"https://" + awsHost, "", "https://recordings." + awsHost + "/" + object},
+		{"https://" + awsHost, "auto", "https://recordings." + awsHost + "/" + object},
+		{"https://" + awsHost, "virtual", "https://recordings." + awsHost + "/" + object},
+		{"https://" + awsHost, "path", "https://" + awsHost + "/recordings/" + object},
 		// Other endpoints get path-style requests, unless virtual is set.
 		{"https://s3.example.com:9000", "", "https://s3.example.com:9000/recordings/" + object},
 		{"https://s3.example.com:9000", "path", "https://s3.example.com:9000/recordings/" + object},
@@ -267,7 +307,12 @@ func TestS3CompatibleAddressingStyle(t *testing.T) {
 				t.Fatalf("newS3CompatibleClient() error = %v", err)
 			}
 
-			if _, err := client.PutObject(settings.Bucket, object, bytes.NewReader(TestFile), int64(len(TestFile)), minio.PutObjectOptions{}); err != nil {
+			_, err = client.PutObject(context.Background(), &s3.PutObjectInput{
+				Bucket: aws.String(settings.Bucket),
+				Key:    aws.String(object),
+				Body:   bytes.NewReader(TestFile),
+			})
+			if err != nil {
 				t.Fatalf("PutObject() error = %v", err)
 			}
 			if len(recorder.urls) != 1 || recorder.urls[0] != tt.want {
@@ -316,13 +361,15 @@ func TestUploadS3CompatiblePutsRecordingWithMetadata(t *testing.T) {
 	if want := "/recordings/site-1/2026/01/02/1767355200123-checkpoint-key.mp4"; request.path != want {
 		t.Fatalf("path = %q, want %q", request.path, want)
 	}
-	// Over plain HTTP the payload is signed chunk by chunk.
-	if !bytes.Contains(request.body, payload) {
-		t.Fatalf("body %q does not contain the recording", request.body)
+	if !bytes.Equal(request.body, payload) {
+		t.Fatalf("body = %q, want %q", request.body, payload)
 	}
-	if got := request.header.Get("X-Amz-Decoded-Content-Length"); got != strconv.Itoa(len(payload)) {
-		t.Fatalf("decoded content length = %q, want %d", got, len(payload))
+	// Over plain HTTP the signature covers the payload.
+	sum := sha256.Sum256(payload)
+	if got := request.header.Get("X-Amz-Content-Sha256"); got != hex.EncodeToString(sum[:]) {
+		t.Fatalf("X-Amz-Content-Sha256 = %q, want the SHA-256 of the recording", got)
 	}
+	assertNoS3Checksum(t, request)
 	for header, want := range map[string]string{
 		"Content-Type":                       "video/mp4",
 		"X-Amz-Meta-Productid":               "checkpoint-key",
@@ -354,7 +401,22 @@ func TestUploadS3CompatiblePutsRecordingWithMetadata(t *testing.T) {
 	}
 }
 
-func TestUploadS3CompatibleFindsDatedRecordingAndLooksUpRegion(t *testing.T) {
+// assertNoS3Checksum fails when a request carries a flexible checksum, which
+// several S3-compatible stores reject.
+func assertNoS3Checksum(t *testing.T, request fakeS3Request) {
+	t.Helper()
+	for name := range request.header {
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "x-amz-checksum-") || lower == "x-amz-sdk-checksum-algorithm" || lower == "x-amz-trailer" {
+			t.Errorf("%s %s has checksum header %s: %q", request.method, request.path, name, request.header.Get(name))
+		}
+	}
+	if encoding := request.header.Get("Content-Encoding"); strings.Contains(encoding, "aws-chunked") {
+		t.Errorf("%s %s has Content-Encoding %q", request.method, request.path, encoding)
+	}
+}
+
+func TestUploadS3CompatibleFindsDatedRecordingWithDefaultRegion(t *testing.T) {
 	const fileName = "1767355200123-checkpoint-key.mp4"
 	payload := []byte("dated recording")
 	withRecording(t, "placeholder.mp4", nil)
@@ -382,22 +444,21 @@ func TestUploadS3CompatibleFindsDatedRecordingAndLooksUpRegion(t *testing.T) {
 		t.Fatalf("UploadS3Compatible() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
 	}
 
+	// Without a region, endpoints other than AWS S3 are not asked for one and
+	// requests are signed for us-east-1.
 	got := requests()
-	if len(got) != 2 {
-		t.Fatalf("got %d requests, want a bucket location lookup and a PUT", len(got))
+	if len(got) != 1 {
+		t.Fatalf("got %d requests, want a single PUT", len(got))
 	}
-	if got[0].method != http.MethodGet || got[0].path != "/recordings/" || got[0].query != "location=" {
-		t.Fatalf("first request = %s %s?%s, want the bucket location lookup", got[0].method, got[0].path, got[0].query)
-	}
-	put := got[1]
+	put := got[0]
 	if want := "/recordings/2026/01/02/1767355200123-checkpoint-key.mp4"; put.method != http.MethodPut || put.path != want {
 		t.Fatalf("upload = %s %s, want PUT %s", put.method, put.path, want)
 	}
-	if !strings.Contains(put.header.Get("Authorization"), "/eu-west-1/s3/aws4_request") {
-		t.Fatalf("Authorization = %q, want the region returned by the bucket", put.header.Get("Authorization"))
+	if !strings.Contains(put.header.Get("Authorization"), "/us-east-1/s3/aws4_request") {
+		t.Fatalf("Authorization = %q, want a signature for us-east-1", put.header.Get("Authorization"))
 	}
-	if !bytes.Contains(put.body, payload) {
-		t.Fatalf("body %q does not contain the recording", put.body)
+	if !bytes.Equal(put.body, payload) {
+		t.Fatalf("body = %q, want %q", put.body, payload)
 	}
 }
 
@@ -422,9 +483,80 @@ func TestUploadS3CompatibleOverTLSWithInsecureSkipVerify(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("got %d requests, want 1", len(got))
 	}
-	// Over HTTPS the body is sent as is.
 	if !bytes.Equal(got[0].body, payload) {
 		t.Fatalf("body = %q, want %q", got[0].body, payload)
+	}
+	// Over HTTPS the payload is not hashed for the signature.
+	if got := got[0].header.Get("X-Amz-Content-Sha256"); got != "UNSIGNED-PAYLOAD" {
+		t.Fatalf("X-Amz-Content-Sha256 = %q, want UNSIGNED-PAYLOAD", got)
+	}
+	assertNoS3Checksum(t, got[0])
+}
+
+func TestUploadS3CompatibleSendsLargeRecordingInParts(t *testing.T) {
+	const fileName = "1767355200123-checkpoint-key.mp4"
+	const object = "/recordings/site-1/2026/01/02/1767355200123-checkpoint-key.mp4"
+	payload := bytes.Repeat([]byte("0123456789abcdef"), int(manager.MinUploadPartSize/16)+64)
+	withRecording(t, fileName, payload)
+	withRecordingCheckpoint(t, fileName, models.RecordingUploadMetadata{
+		FileName:  fileName,
+		DeviceKey: "checkpoint-key",
+		Timestamp: 1767355200123,
+	})
+
+	var mu sync.Mutex
+	var requests []fakeS3Request
+	parts := map[string][]byte{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		query := r.URL.Query()
+		mu.Lock()
+		requests = append(requests, fakeS3Request{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, header: r.Header.Clone()})
+		if r.Method == http.MethodPut && query.Get("uploadId") == "upload-1" {
+			parts[query.Get("partNumber")] = body
+		}
+		mu.Unlock()
+		switch {
+		case r.URL.Path != object:
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodPost && query.Has("uploads"):
+			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult><Bucket>recordings</Bucket><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPut && query.Get("uploadId") == "upload-1":
+			w.Header().Set("ETag", `"part-`+query.Get("partNumber")+`"`)
+		case r.Method == http.MethodPost && query.Get("uploadId") == "upload-1":
+			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><Bucket>recordings</Bucket><ETag>"done"</ETag></CompleteMultipartUploadResult>`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	configuration := &models.Configuration{Config: models.Config{Key: "config-key", Cloud: "s3compatible", S3Compatible: testS3Compatible(server.URL)}}
+	uploaded, configured, err := UploadS3Compatible(configuration, fileName)
+	if err != nil || !uploaded || !configured {
+		t.Fatalf("UploadS3Compatible() = %v, %v, %v, want true, true, nil", uploaded, configured, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 4 {
+		t.Fatalf("got %d requests, want a multipart upload of 2 parts", len(requests))
+	}
+	create, complete := requests[0], requests[len(requests)-1]
+	if create.method != http.MethodPost || create.query != "uploads=" {
+		t.Fatalf("first request = %s %s?%s, want the multipart upload to be created", create.method, create.path, create.query)
+	}
+	if create.header.Get("Content-Type") != "video/mp4" || create.header.Get("X-Amz-Meta-Productid") != "checkpoint-key" {
+		t.Fatalf("multipart upload created with Content-Type %q and productid %q", create.header.Get("Content-Type"), create.header.Get("X-Amz-Meta-Productid"))
+	}
+	if complete.method != http.MethodPost || complete.query != "uploadId=upload-1" {
+		t.Fatalf("last request = %s %s?%s, want the multipart upload to be completed", complete.method, complete.path, complete.query)
+	}
+	for _, request := range requests {
+		assertNoS3Checksum(t, request)
+	}
+	if got := append(append([]byte(nil), parts["1"]...), parts["2"]...); len(parts) != 2 || !bytes.Equal(got, payload) {
+		t.Fatalf("got %d parts with %d bytes, want 2 parts with the %d bytes of the recording", len(parts), len(got), len(payload))
 	}
 }
 
@@ -495,6 +627,177 @@ func TestUploadS3CompatibleDropsRecordingWithoutSettingsOrFile(t *testing.T) {
 	}
 }
 
+// hostRouter sends every request to target, whatever host its URL names, so
+// requests for AWS S3 host names can be answered by a local server. The Host
+// header keeps the original host.
+type hostRouter struct {
+	target string
+}
+
+func (r hostRouter) RoundTrip(req *http.Request) (*http.Response, error) {
+	target, err := url.Parse(r.target)
+	if err != nil {
+		return nil, err
+	}
+	routed := req.Clone(req.Context())
+	routed.URL.Scheme = target.Scheme
+	routed.URL.Host = target.Host
+	routed.Host = req.URL.Host
+	return http.DefaultTransport.RoundTrip(routed)
+}
+
+func TestS3CompatibleRegion(t *testing.T) {
+	const awsEndpoint = "https://s3.eu-west-1.amazonaws.com"
+	server, requests := newFakeS3(t, false, http.StatusOK, "")
+
+	region := func(t *testing.T, endpoint, configured string) (string, error) {
+		t.Helper()
+		settings := testS3Compatible(endpoint)
+		settings.Region = configured
+		client, err := newS3CompatibleClient(endpoint, settings, func(http.RoundTripper) http.RoundTripper {
+			return hostRouter{target: server.URL}
+		})
+		if err != nil {
+			t.Fatalf("newS3CompatibleClient() error = %v", err)
+		}
+		return s3CompatibleRegion(context.Background(), client, endpoint, settings)
+	}
+
+	for _, tt := range []struct {
+		name, endpoint, configured, want string
+	}{
+		{"configured", awsEndpoint, " eu-central-2 ", "eu-central-2"},
+		{"configured for other endpoint", "https://s3.example.com", "garage", "garage"},
+		{"other endpoint", "https://s3.example.com", "", "us-east-1"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := region(t, tt.endpoint, tt.configured)
+			if err != nil || got != tt.want {
+				t.Fatalf("s3CompatibleRegion() = %q, %v, want %q", got, err, tt.want)
+			}
+			if got := requests(); len(got) != 0 {
+				t.Fatalf("got %d requests, want none", len(got))
+			}
+		})
+	}
+
+	t.Run("AWS S3", func(t *testing.T) {
+		lookup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodHead || r.Host != "recordings.s3.eu-west-1.amazonaws.com" || r.URL.Path != "/" {
+				t.Errorf("request = %s %s%s, want HEAD recordings.s3.eu-west-1.amazonaws.com/", r.Method, r.Host, r.URL.Path)
+			}
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("the region lookup was signed: %q", r.Header.Get("Authorization"))
+			}
+			// AWS S3 names the region even when the request is not allowed.
+			w.Header().Set("X-Amz-Bucket-Region", "ap-southeast-3")
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		t.Cleanup(lookup.Close)
+		settings := testS3Compatible(awsEndpoint)
+		settings.Region = ""
+		client, err := newS3CompatibleClient(awsEndpoint, settings, func(http.RoundTripper) http.RoundTripper {
+			return hostRouter{target: lookup.URL}
+		})
+		if err != nil {
+			t.Fatalf("newS3CompatibleClient() error = %v", err)
+		}
+		got, err := s3CompatibleRegion(context.Background(), client, awsEndpoint, settings)
+		if err != nil || got != "ap-southeast-3" {
+			t.Fatalf("s3CompatibleRegion() = %q, %v, want ap-southeast-3", got, err)
+		}
+	})
+
+	t.Run("AWS S3 without bucket", func(t *testing.T) {
+		missing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		t.Cleanup(missing.Close)
+		settings := testS3Compatible(awsEndpoint)
+		settings.Region = ""
+		client, err := newS3CompatibleClient(awsEndpoint, settings, func(http.RoundTripper) http.RoundTripper {
+			return hostRouter{target: missing.URL}
+		})
+		if err != nil {
+			t.Fatalf("newS3CompatibleClient() error = %v", err)
+		}
+		_, err = s3CompatibleRegion(context.Background(), client, awsEndpoint, settings)
+		var notFound manager.BucketNotFound
+		if !errors.As(err, &notFound) {
+			t.Fatalf("s3CompatibleRegion() error = %v, want the bucket to be reported missing", err)
+		}
+	})
+}
+
+// newS3CompatibleVerifyClient returns a client that sends its requests through
+// a verification transport, like VerifyS3Compatible, and routes them to target.
+func newS3CompatibleVerifyClient(t *testing.T, ctx context.Context, endpoint, target string, settings *models.S3Compat) *s3.Client {
+	t.Helper()
+	ctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	transport := &s3CompatibleVerifyTransport{ctx: ctx, cancel: cancel, base: hostRouter{target: target}}
+	client, err := newS3CompatibleClient(endpoint, settings, func(http.RoundTripper) http.RoundTripper {
+		return transport
+	})
+	if err != nil {
+		t.Fatalf("newS3CompatibleClient() error = %v", err)
+	}
+	return client
+}
+
+func TestS3CompatibleVerifyTransportRefusesRedirectOfRegionLookup(t *testing.T) {
+	const awsEndpoint = "https://s3.eu-west-1.amazonaws.com"
+	other, otherRequests := newFakeS3(t, false, http.StatusOK, "")
+	saved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.RequestURI(), http.StatusFound)
+	}))
+	t.Cleanup(saved.Close)
+
+	settings := testS3Compatible(awsEndpoint)
+	settings.Region = ""
+	client := newS3CompatibleVerifyClient(t, context.Background(), awsEndpoint, saved.URL, settings)
+	_, err := s3CompatibleRegion(context.Background(), client, awsEndpoint, settings)
+
+	var responseErr *awshttp.ResponseError
+	if !errors.As(err, &responseErr) || responseErr.HTTPStatusCode() != http.StatusFound {
+		t.Fatalf("s3CompatibleRegion() error = %v, want the 302 response", err)
+	}
+	if got := otherRequests(); len(got) != 0 {
+		t.Fatalf("got %d requests to the redirect target, want none", len(got))
+	}
+}
+
+func TestS3CompatibleVerifyTransportAppliesDeadlineToRegionLookup(t *testing.T) {
+	const awsEndpoint = "https://s3.eu-west-1.amazonaws.com"
+	// The region lookup does not answer until the client gives up, or for
+	// five seconds if it never does.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	settings := testS3Compatible(awsEndpoint)
+	settings.Region = ""
+	client := newS3CompatibleVerifyClient(t, ctx, awsEndpoint, server.URL, settings)
+
+	// The lookup is sent without a deadline of its own, so only the transport
+	// can stop it.
+	start := time.Now()
+	_, err := s3CompatibleRegion(context.Background(), client, awsEndpoint, settings)
+	elapsed := time.Since(start)
+	if err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		t.Fatalf("s3CompatibleRegion() error = %v, want it to stop at the deadline", err)
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("region lookup took %s, want it to stop at the 200ms deadline", elapsed)
+	}
+}
+
 func verifyS3CompatiblePersistence(t *testing.T, settings *models.S3Compat, savedEndpoint string) *httptest.ResponseRecorder {
 	t.Helper()
 	payload, err := json.Marshal(models.Config{Cloud: "s3compatible", Name: "front-door", S3Compatible: settings})
@@ -525,9 +828,10 @@ func TestVerifyPersistenceS3CompatibleUploadsTestRecording(t *testing.T) {
 	if want := "/recordings/site-1/kerberos-agent-test.mp4"; got[0].method != http.MethodPut || got[0].path != want {
 		t.Fatalf("request = %s %s, want PUT %s", got[0].method, got[0].path, want)
 	}
-	if got := got[0].header.Get("X-Amz-Decoded-Content-Length"); got != strconv.Itoa(len(TestFile)) {
-		t.Fatalf("decoded content length = %q, want %d", got, len(TestFile))
+	if !bytes.Equal(got[0].body, TestFile) {
+		t.Fatalf("body has %d bytes, want the %d bytes of the test video", len(got[0].body), len(TestFile))
 	}
+	assertNoS3Checksum(t, got[0])
 }
 
 func TestVerifyPersistenceS3CompatibleOverTLS(t *testing.T) {
@@ -556,6 +860,38 @@ func TestVerifyPersistenceS3CompatibleOverTLS(t *testing.T) {
 	}
 }
 
+func TestVerifyPersistenceS3CompatibleReportsFirstConnectionError(t *testing.T) {
+	// The endpoint closes every connection without answering. The SDK retries
+	// such requests, but the verification stops at the first failure and
+	// reports it.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	var connections atomic.Int32
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			connections.Add(1)
+			_ = conn.Close()
+		}
+	}()
+
+	endpoint := "http://" + listener.Addr().String()
+	recorder := verifyS3CompatiblePersistence(t, testS3Compatible(endpoint), endpoint)
+
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "The connection to the endpoint failed: ") {
+		t.Fatalf("status = %d, body = %s, want 400 with the connection error", recorder.Code, recorder.Body.String())
+	}
+	if got := connections.Load(); got != 1 {
+		t.Fatalf("the endpoint got %d connections, want the verification to stop after the first", got)
+	}
+}
+
 func TestVerifyPersistenceS3CompatibleRejectsUnsavedEndpoint(t *testing.T) {
 	server, requests := newFakeS3(t, false, http.StatusOK, "")
 
@@ -579,31 +915,25 @@ func TestVerifyPersistenceS3CompatibleRejectsUnsavedEndpoint(t *testing.T) {
 }
 
 func TestVerifyPersistenceS3CompatibleRefusesRedirectToAnotherHost(t *testing.T) {
-	// Without a region the first request is the bucket region lookup, with a
-	// region it is the upload itself. Neither may follow a redirect away from
-	// the saved endpoint, because minio-go would sign it for the new host and
-	// send its retries there.
-	for name, region := range map[string]string{
-		"upload":        "us-east-1",
-		"region lookup": "",
-	} {
-		t.Run(name, func(t *testing.T) {
+	// The HTTP client would send the signed request, and for a 307 its body, to
+	// the new host. TestS3CompatibleVerifyTransportRefusesRedirectOfRegionLookup
+	// covers the region lookup of AWS S3 buckets.
+	for _, status := range []int{http.StatusFound, http.StatusTemporaryRedirect} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			other, otherRequests := newFakeS3(t, false, http.StatusOK, "")
 			saved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.Copy(io.Discard, r.Body)
-				http.Redirect(w, r, other.URL+r.URL.RequestURI(), http.StatusFound)
+				http.Redirect(w, r, other.URL+r.URL.RequestURI(), status)
 			}))
 			t.Cleanup(saved.Close)
 
-			settings := testS3Compatible(saved.URL)
-			settings.Region = region
-			recorder := verifyS3CompatiblePersistence(t, settings, saved.URL)
+			recorder := verifyS3CompatiblePersistence(t, testS3Compatible(saved.URL), saved.URL)
 
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, body = %s, want 400", recorder.Code, recorder.Body.String())
 			}
-			if !strings.Contains(recorder.Body.String(), "redirect (302 Found)") {
-				t.Fatalf("body = %s, want it to report the redirect", recorder.Body.String())
+			if want := "redirect (" + strconv.Itoa(status) + " " + http.StatusText(status) + ")"; !strings.Contains(recorder.Body.String(), want) {
+				t.Fatalf("body = %s, want it to report the %s", recorder.Body.String(), want)
 			}
 			if got := otherRequests(); len(got) != 0 {
 				t.Fatalf("got %d requests to the redirect target, want none", len(got))
@@ -612,29 +942,24 @@ func TestVerifyPersistenceS3CompatibleRefusesRedirectToAnotherHost(t *testing.T)
 	}
 }
 
-func TestVerifyPersistenceS3CompatibleAppliesDeadlineToRegionLookup(t *testing.T) {
+func TestVerifyPersistenceS3CompatibleAppliesDeadline(t *testing.T) {
 	timeout := s3CompatibleVerifyTimeout
 	s3CompatibleVerifyTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { s3CompatibleVerifyTimeout = timeout })
 
-	// The region lookup does not answer until the client gives up, or for
-	// five seconds if it never does.
+	// The upload does not get an answer until the client gives up, or for five
+	// seconds if it never does.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("location") {
-			select {
-			case <-r.Context().Done():
-			case <-time.After(5 * time.Second):
-			}
-			return
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
 		}
-		w.Header().Set("ETag", `"0123456789abcdef"`)
 	}))
 	t.Cleanup(server.Close)
 
-	settings := testS3Compatible(server.URL)
-	settings.Region = ""
 	start := time.Now()
-	recorder := verifyS3CompatiblePersistence(t, settings, server.URL)
+	recorder := verifyS3CompatiblePersistence(t, testS3Compatible(server.URL), server.URL)
 	elapsed := time.Since(start)
 
 	if recorder.Code != http.StatusBadRequest {
