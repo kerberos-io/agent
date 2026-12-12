@@ -73,6 +73,22 @@ func init() {
 // scheme ("scheme://"). Any other comma belongs to the current broker URI,
 // so existing single-broker URIs with commas in their credentials, path or
 // query string (e.g. "wss://broker/mqtt?token=a,b") keep working.
+// publicMQTTBrokerHost is the open Kerberos broker in the default config. It
+// serves Hub; agents without a Hub key must not connect to it.
+const publicMQTTBrokerHost = "mqtt.kerberos.io"
+
+// withoutPublicMQTTBroker drops the public Kerberos broker from the list.
+func withoutPublicMQTTBroker(brokers []string) []string {
+	kept := []string{}
+	for _, broker := range brokers {
+		if u, err := url.Parse(broker); err == nil && strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), publicMQTTBrokerHost) {
+			continue
+		}
+		kept = append(kept, broker)
+	}
+	return kept
+}
+
 func parseMQTTBrokers(raw string) []string {
 	raw = strings.TrimSpace(raw)
 	if len(raw) >= len("failover:") && strings.EqualFold(raw[:len("failover:")], "failover:") {
@@ -312,21 +328,41 @@ func ConfigureMQTT(configDirectory string, configuration *models.Configuration, 
 		if config.HubKey != "" {
 			hubKey = config.HubKey
 		}
-		if hubKey == "" {
-			log.Warn("routers.mqtt.main.ConfigureMQTT(): not starting without a Hub key")
-			return nil
-		}
 		if config.Key == "" {
 			log.Warn("routers.mqtt.main.ConfigureMQTT(): not starting without an Agent key")
 			return nil
+		}
+
+		// The URI may list several brokers (failover), paho tries them in order.
+		mqttBrokers := parseMQTTBrokers(config.MQTTURI)
+		if len(mqttBrokers) == 0 {
+			log.Warn("routers.mqtt.main.ConfigureMQTT(): not starting without an MQTT broker URI")
+			return nil
+		}
+
+		// Without a Hub key the agent still connects: people use their own
+		// broker to receive motion events (kerberos/agent/{devicekey}). Only the
+		// Hub subscription is skipped, see MQTTListenerHandler. The public
+		// Kerberos broker (the default URI) is only used together with Hub.
+		if hubKey == "" {
+			mqttBrokers = withoutPublicMQTTBroker(mqttBrokers)
+			if len(mqttBrokers) == 0 {
+				log.WithFields(log.Fields{
+					"component": "routers/mqtt",
+					"event":     "public_broker_skipped",
+				}).Info("No Hub key: not connecting to the public Kerberos MQTT broker, set AGENT_MQTT_URI to your own broker to receive motion events")
+				return nil
+			}
+			log.WithFields(log.Fields{
+				"component": "routers/mqtt",
+				"event":     "standalone_broker",
+			}).Info("No Hub key: connecting to the MQTT broker for motion events only")
 		}
 
 		opts := mqtt.NewClientOptions()
 
 		// We will set the MQTT endpoint to which we want to connect
 		// and share and receive messages to/from.
-		// The URI may list several brokers (failover), paho tries them in order.
-		mqttBrokers := parseMQTTBrokers(config.MQTTURI)
 		for _, broker := range mqttBrokers {
 			opts.AddBroker(broker)
 		}
