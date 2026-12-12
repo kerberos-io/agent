@@ -196,6 +196,37 @@ func TestConfigureMQTTConnectsWithoutHubKey(t *testing.T) {
 	}
 }
 
+// Without a Hub key the agent must not connect (anonymously) to the public
+// Kerberos broker that is in the default config.
+func TestConfigureMQTTSkipsPublicBrokerWithoutHubKey(t *testing.T) {
+	configuration := &models.Configuration{Config: models.Config{Key: "agent-key", MQTTURI: "tcp://mqtt.kerberos.io:1883"}}
+
+	if client := ConfigureMQTT("", configuration, &models.Communication{}); client != nil {
+		client.Disconnect(100)
+		t.Fatal("ConfigureMQTT() connected to the public Kerberos broker without a Hub key")
+	}
+}
+
+func TestWithoutPublicMQTTBroker(t *testing.T) {
+	got := withoutPublicMQTTBroker([]string{
+		"tcp://mqtt.kerberos.io:1883",
+		"ws://MQTT.Kerberos.io:8080/mqtt",
+		"tcp://mqtt.kerberos.io.:1883",
+		"tcp://192.168.1.10:1883",
+		"mqtt+ssl://b-1.example:8883",
+		"tcp://notmqtt.kerberos.io:1883",
+	})
+	want := []string{"tcp://192.168.1.10:1883", "mqtt+ssl://b-1.example:8883", "tcp://notmqtt.kerberos.io:1883"}
+	if len(got) != len(want) {
+		t.Fatalf("withoutPublicMQTTBroker() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("withoutPublicMQTTBroker() = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestConfigureMQTTRequiresBrokerURI(t *testing.T) {
 	configuration := &models.Configuration{Config: models.Config{Key: "agent-key"}}
 
