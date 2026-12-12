@@ -312,21 +312,32 @@ func ConfigureMQTT(configDirectory string, configuration *models.Configuration, 
 		if config.HubKey != "" {
 			hubKey = config.HubKey
 		}
-		if hubKey == "" {
-			log.Warn("routers.mqtt.main.ConfigureMQTT(): not starting without a Hub key")
-			return nil
-		}
 		if config.Key == "" {
 			log.Warn("routers.mqtt.main.ConfigureMQTT(): not starting without an Agent key")
 			return nil
+		}
+
+		// The URI may list several brokers (failover), paho tries them in order.
+		mqttBrokers := parseMQTTBrokers(config.MQTTURI)
+		if len(mqttBrokers) == 0 {
+			log.Warn("routers.mqtt.main.ConfigureMQTT(): not starting without an MQTT broker URI")
+			return nil
+		}
+
+		// Without a Hub key the agent still connects: people use their own
+		// broker to receive motion events (kerberos/agent/{devicekey}). Only the
+		// Hub subscription is skipped, see MQTTListenerHandler.
+		if hubKey == "" {
+			log.WithFields(log.Fields{
+				"component": "routers/mqtt",
+				"event":     "standalone_broker",
+			}).Info("No Hub key: connecting to the MQTT broker for motion events only")
 		}
 
 		opts := mqtt.NewClientOptions()
 
 		// We will set the MQTT endpoint to which we want to connect
 		// and share and receive messages to/from.
-		// The URI may list several brokers (failover), paho tries them in order.
-		mqttBrokers := parseMQTTBrokers(config.MQTTURI)
 		for _, broker := range mqttBrokers {
 			opts.AddBroker(broker)
 		}

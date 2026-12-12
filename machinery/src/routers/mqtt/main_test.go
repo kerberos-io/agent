@@ -3,13 +3,16 @@ package mqtt
 import (
 	"crypto/tls"
 	"errors"
+	"net"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
 	mqtt "github.com/eclipse/paho.mqtt.golang"
+	"github.com/eclipse/paho.mqtt.golang/packets"
 	"github.com/kerberos-io/agent/machinery/src/models"
 )
 
@@ -93,11 +96,111 @@ func TestIsSecureMQTTScheme(t *testing.T) {
 	}
 }
 
-func TestConfigureMQTTRequiresHubKey(t *testing.T) {
+// startFakeBroker accepts MQTT connections, answers CONNECT with an accepted
+// CONNACK and records the type of every control packet it receives.
+func startFakeBroker(t *testing.T) (string, func() []string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { listener.Close() })
+
+	var mu sync.Mutex
+	received := []string{}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				for {
+					packet, err := packets.ReadPacket(conn)
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					received = append(received, packets.PacketNames[packetType(packet)])
+					mu.Unlock()
+					switch packet.(type) {
+					case *packets.ConnectPacket:
+						ack := packets.NewControlPacket(packets.Connack).(*packets.ConnackPacket)
+						ack.ReturnCode = packets.Accepted
+						ack.Write(conn)
+					case *packets.PingreqPacket:
+						packets.NewControlPacket(packets.Pingresp).Write(conn)
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	return "tcp://" + listener.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), received...)
+	}
+}
+
+func packetType(packet packets.ControlPacket) byte {
+	switch packet.(type) {
+	case *packets.ConnectPacket:
+		return packets.Connect
+	case *packets.SubscribePacket:
+		return packets.Subscribe
+	case *packets.PublishPacket:
+		return packets.Publish
+	case *packets.PingreqPacket:
+		return packets.Pingreq
+	case *packets.DisconnectPacket:
+		return packets.Disconnect
+	}
+	return 0
+}
+
+// Without a Hub key the agent still connects to the configured broker, so
+// motion events reach people's own broker (kerberos-io/agent#389), but it
+// does not subscribe to any Hub topic.
+func TestConfigureMQTTConnectsWithoutHubKey(t *testing.T) {
+	brokerURI, received := startFakeBroker(t)
+	configuration := &models.Configuration{Config: models.Config{Key: "agent-key", MQTTURI: brokerURI}}
+
+	client := ConfigureMQTT("", configuration, &models.Communication{})
+	if client == nil {
+		t.Fatal("ConfigureMQTT() returned no client without a Hub key")
+	}
+	defer client.Disconnect(100)
+	if !client.IsConnected() {
+		t.Fatal("client is not connected to the broker")
+	}
+
+	client.Publish("kerberos/agent/agent-key", 0, false, "motion").WaitTimeout(2 * time.Second)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		got := received()
+		if len(got) >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	got := received()
+	if len(got) < 2 || got[0] != "CONNECT" || got[1] != "PUBLISH" {
+		t.Fatalf("broker received %v, want CONNECT then PUBLISH", got)
+	}
+	for _, name := range got {
+		if name == "SUBSCRIBE" {
+			t.Fatalf("broker received a SUBSCRIBE without a Hub key: %v", got)
+		}
+	}
+}
+
+func TestConfigureMQTTRequiresBrokerURI(t *testing.T) {
 	configuration := &models.Configuration{Config: models.Config{Key: "agent-key"}}
 
 	if client := ConfigureMQTT("", configuration, &models.Communication{}); client != nil {
-		t.Fatal("ConfigureMQTT() returned a client without a Hub key")
+		t.Fatal("ConfigureMQTT() returned a client without an MQTT broker URI")
 	}
 }
 
