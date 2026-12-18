@@ -27,6 +27,7 @@ const LanguageSelect = () => {
     hi: { label: 'हिंदी', dir: 'ltr', active: false },
     ru: { label: 'Русский', dir: 'ltr', active: false },
     ro: { label: 'Română', dir: 'ltr', active: false },
+    sv: { label: 'Svenska', dir: 'ltr', active: false },
   };
 
   if (!languageMap[selected]) {
