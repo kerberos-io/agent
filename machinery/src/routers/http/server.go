@@ -65,7 +65,7 @@ func StartServer(configDirectory string, configuration *models.Configuration, co
 	r.Use(CORS())
 
 	// Add Swagger
-	r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	registerSwagger(r)
 
 	// The JWT middleware
 	middleWare := JWTMiddleWare(configDirectory)
@@ -117,6 +117,24 @@ func StartServer(configDirectory string, configuration *models.Configuration, co
 			"event":     "server_failed",
 			"port":      configuration.Port,
 		}).Fatal("HTTP server stopped")
+	}
+}
+
+// swaggerEnabled reports whether the Swagger UI and spec are served. They are
+// on by default; AGENT_ENABLE_SWAGGER=false leaves them out.
+func swaggerEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENT_ENABLE_SWAGGER"))) {
+	case "false", "0", "no", "off":
+		return false
+	}
+	return true
+}
+
+// registerSwagger serves the Swagger UI and spec at /swagger/ unless
+// AGENT_ENABLE_SWAGGER=false.
+func registerSwagger(r *gin.Engine) {
+	if swaggerEnabled() {
+		r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
 	}
 }
 
