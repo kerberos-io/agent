@@ -121,29 +121,41 @@ func s3RecordingObjectName(username, deviceKey string, startRecording int64) str
 }
 
 func s3RecordingUploadDetails(config models.Config, fileName, publicKey string) (string, map[string]string, error) {
+	deviceKey, startRecording, userMetadata, err := recordingObjectDetails(config, fileName)
+	if err != nil {
+		return "", nil, err
+	}
+	userMetadata["publickey"] = publicKey
+	userMetadata["uploadtime"] = "now"
+	return s3RecordingObjectName(config.S3.Username, deviceKey, startRecording), userMetadata, nil
+}
+
+// recordingObjectDetails returns the device key, the start time in Unix
+// milliseconds and the object metadata of a queued recording. The values come
+// from the recording's .metadata upload checkpoint, or from the legacy filename
+// for recordings queued before checkpoints existed. Object storage uploaders
+// use them to build the dated object key and its user metadata.
+func recordingObjectDetails(config models.Config, fileName string) (string, int64, map[string]string, error) {
 	value, err := readRecordingUploadMetadataFile(fileName)
 	if err != nil && !os.IsNotExist(err) {
-		return "", nil, err
+		return "", 0, nil, err
 	}
 
 	deviceKey := config.Key
 	var startRecording int64
-	userMetadata := map[string]string{
-		"publickey":  publicKey,
-		"uploadtime": "now",
-	}
+	userMetadata := map[string]string{}
 	marker := strings.TrimSpace(string(value))
 	_, fpsErr := strconv.ParseFloat(marker, 64)
 	if err == nil && marker != "" && fpsErr != nil {
 		var metadata models.RecordingUploadMetadata
 		if err := json.Unmarshal(value, &metadata); err != nil {
-			return "", nil, fmt.Errorf("decode recording upload metadata for %s: %w", fileName, err)
+			return "", 0, nil, fmt.Errorf("decode recording upload metadata for %s: %w", fileName, err)
 		}
 		if metadata.FileName != "" && metadata.FileName != filepath.Base(fileName) {
-			return "", nil, fmt.Errorf("recording upload metadata filename does not match %s", fileName)
+			return "", 0, nil, fmt.Errorf("recording upload metadata filename does not match %s", fileName)
 		}
 		if metadata.Timestamp <= 0 {
-			return "", nil, fmt.Errorf("invalid recording timestamp in upload metadata for %s", fileName)
+			return "", 0, nil, fmt.Errorf("invalid recording timestamp in upload metadata for %s", fileName)
 		}
 		deviceKey = metadata.DeviceKey
 		startRecording = metadata.Timestamp
@@ -174,21 +186,21 @@ func s3RecordingUploadDetails(config models.Config, fileName, publicKey string) 
 		// Empty and FPS-only markers predate structured recording metadata.
 		fileParts := strings.Split(fileName, "_")
 		if len(fileParts) < 6 {
-			return "", nil, fmt.Errorf("%s is not a valid legacy recording name", fileName)
+			return "", 0, nil, fmt.Errorf("%s is not a valid legacy recording name", fileName)
 		}
 		startRecording, err = strconv.ParseInt(fileParts[0], 10, 64)
 		if err != nil {
-			return "", nil, fmt.Errorf("invalid recording timestamp in %s: %w", fileName, err)
+			return "", 0, nil, fmt.Errorf("invalid recording timestamp in %s: %w", fileName, err)
 		}
 		if startRecording <= 0 || startRecording > math.MaxInt64/1000 {
-			return "", nil, fmt.Errorf("invalid recording timestamp in %s", fileName)
+			return "", 0, nil, fmt.Errorf("invalid recording timestamp in %s", fileName)
 		}
 		startRecording *= 1000
 		_, precision, found := strings.Cut(fileParts[1], "-")
 		if found {
 			fraction, err := strconv.ParseInt(precision, 10, 64)
 			if err != nil || fraction < 0 || fraction >= 1000000 {
-				return "", nil, fmt.Errorf("invalid recording precision in %s", fileName)
+				return "", 0, nil, fmt.Errorf("invalid recording precision in %s", fileName)
 			}
 			if len(precision) > 3 {
 				fraction /= 1000
@@ -203,14 +215,14 @@ func s3RecordingUploadDetails(config models.Config, fileName, publicKey string) 
 		userMetadata["event-token"] = strconv.Itoa(token)
 	}
 	if deviceKey == "" || strings.ContainsAny(deviceKey, "/\\") {
-		return "", nil, errors.New("missing or invalid recording device key")
+		return "", 0, nil, errors.New("missing or invalid recording device key")
 	}
 	if startRecording <= 0 {
-		return "", nil, fmt.Errorf("invalid recording timestamp for %s", fileName)
+		return "", 0, nil, fmt.Errorf("invalid recording timestamp for %s", fileName)
 	}
 	userMetadata["event-timestamp"] = strconv.FormatInt(startRecording/1000, 10)
 	userMetadata["productid"] = deviceKey
-	return s3RecordingObjectName(config.S3.Username, deviceKey, startRecording), userMetadata, nil
+	return deviceKey, startRecording, userMetadata, nil
 }
 
 func s3LegacyRecordingDescription(fileName string) (map[string]string, bool) {

@@ -53,7 +53,7 @@ func TestVerifyPersistenceKerberosHubUsesAuthorizationHead(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/persistence/verify", bytes.NewReader(payload))
 	ctx.Request.Header.Set("Content-Type", "application/json")
 
-	VerifyPersistence(ctx, t.TempDir(), server.URL, "")
+	VerifyPersistence(ctx, t.TempDir(), server.URL, "", "")
 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
@@ -112,7 +112,7 @@ func TestVerifyPersistenceKerberosHubRejectsCrossHostRedirect(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/persistence/verify", bytes.NewReader(payload))
 	ctx.Request.Header.Set("Content-Type", "application/json")
 
-	VerifyPersistence(ctx, t.TempDir(), hub.URL, "")
+	VerifyPersistence(ctx, t.TempDir(), hub.URL, "", "")
 
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusBadRequest, recorder.Body.String())
@@ -155,7 +155,7 @@ func TestVerifyPersistenceKerberosHubRejectsUnsavedURI(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/persistence/verify", bytes.NewReader(payload))
 	ctx.Request.Header.Set("Content-Type", "application/json")
 
-	VerifyPersistence(ctx, t.TempDir(), "https://saved-hub.example.com", "")
+	VerifyPersistence(ctx, t.TempDir(), "https://saved-hub.example.com", "", "")
 
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusBadRequest, recorder.Body.String())
@@ -236,7 +236,7 @@ func TestVerifyPersistenceVaultRejectsUnsavedURI(t *testing.T) {
 		KStorage: vaultStorage(untrusted.URL),
 	})
 
-	VerifyPersistence(ctx, t.TempDir(), "", "https://saved-vault.example.com")
+	VerifyPersistence(ctx, t.TempDir(), "", "https://saved-vault.example.com", "")
 
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusBadRequest, recorder.Body.String())
@@ -284,7 +284,7 @@ func TestVerifyPersistenceVaultUsesSavedURI(t *testing.T) {
 		KStorage: vaultStorage(vault.URL + "/"),
 	})
 
-	VerifyPersistence(ctx, t.TempDir(), "", vault.URL)
+	VerifyPersistence(ctx, t.TempDir(), "", vault.URL, "")
 
 	if pingHeaders == nil {
 		t.Fatal("saved Vault did not receive the /ping request")
