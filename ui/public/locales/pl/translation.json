@@ -33,7 +33,7 @@
     "configure_connection": "Configure connection",
     "no_events": "No events",
     "no_events_description": "No recordings where found, make sure your Kerberos Agent is properly configured.",
-    "recording_paused": "Nagrywanie jest wstrzymane do {{time}}. Przerwę ustawiono w Kerberos Hub.",
+    "recording_paused": "Nagrywanie jest wstrzymane do {{time}}. Przerwę ustawiono w Hub.",
     "motion_detected": "Motion was detected",
     "live_view": "Live view",
     "loading_live_view": "Loading live view",

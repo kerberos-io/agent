@@ -33,7 +33,7 @@
     "configure_connection": "कनेक्शन कॉन्फ़िगर करें",
     "no_events": "कोई घटनाए नहीं",
     "no_events_description": "कोई रिकॉर्डिंग नहीं मिली, सुनिश्चित करें कि आपका Kerberos एजेंट ठीक से कॉन्फ़िगर किया गया है।",
-    "recording_paused": "रिकॉर्डिंग {{time}} तक रुकी हुई है। यह विराम Kerberos Hub में सेट किया गया है।",
+    "recording_paused": "रिकॉर्डिंग {{time}} तक रुकी हुई है। यह विराम Hub में सेट किया गया है।",
     "motion_detected": "मोशन का पता चला",
     "live_view": "लाइव देखें",
     "loading_live_view": "लाइव दृश्य लोड हो रहा है",

@@ -33,7 +33,7 @@
     "configure_connection": "Configurează conexiunea",
     "no_events": "Niciun eveniment",
     "no_events_description": "Nu au fost găsite înregistrări, asigurați-vă că agentul dvs. Kerberos este configurat corect.",
-    "recording_paused": "Înregistrarea este întreruptă până la {{time}}. Pauza a fost setată în Kerberos Hub.",
+    "recording_paused": "Înregistrarea este întreruptă până la {{time}}. Pauza a fost setată în Hub.",
     "motion_detected": "Mișcare detectată",
     "live_view": "Vizualizare live",
     "loading_live_view": "Se încarcă vizualizarea live",

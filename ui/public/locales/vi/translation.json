@@ -33,7 +33,7 @@
     "configure_connection": "Cấu hình kết nối",
     "no_events": "Không có sự kiện",
     "no_events_description": "Không tìm thấy bản ghi nào, hãy đảm bảo Kerberos Agent của bạn được cấu hình đúng cách.",
-    "recording_paused": "Tạm dừng ghi hình đến {{time}}. Việc tạm dừng được đặt trong Kerberos Hub.",
+    "recording_paused": "Tạm dừng ghi hình đến {{time}}. Việc tạm dừng được đặt trong Hub.",
     "motion_detected": "Phát hiện chuyển động",
     "live_view": "Xem trực tiếp",
     "loading_live_view": "Đang tải xem trực tiếp",
