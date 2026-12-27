@@ -40,7 +40,7 @@ func resume(at time.Time) Request {
 
 func apply(t *testing.T, s *State, r Request) {
 	t.Helper()
-	if err := s.Apply(r, device, key); err != nil {
+	if err := s.Apply(r, device, key, nil); err != nil {
 		t.Fatalf("Apply() = %v", err)
 	}
 }
@@ -131,14 +131,14 @@ func TestRefusals(t *testing.T) {
 		"unknown state":     {signed(Request{DeviceID: device, IssuedAt: valid.IssuedAt, DesiredState: "deleted"}), ErrInvalid},
 		"resume with end":   {signed(Request{DeviceID: device, IssuedAt: valid.IssuedAt, DesiredState: Active, Until: valid.Until}), ErrInvalid},
 		"no issue time":     {signed(Request{DeviceID: device, DesiredState: Active}), ErrInvalid},
-		"already over":      {pause(c.at.Add(-2*time.Hour), time.Hour), ErrExpired},
-		"too long":          {pause(c.at, MaxPause+time.Second), ErrTooLong},
+		"already over":      {pause(c.at, -time.Minute), ErrExpired},
+		"too long":          {pause(c.at, MaxPause+maxClockSkew+time.Second), ErrTooLong},
 		"agent clock":       {pause(c.at.Add(6*time.Minute), time.Hour), ErrClock},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			s, _ := newState(t)
-			if err := s.Apply(test.request, device, key); !errors.Is(err, test.want) {
+			if err := s.Apply(test.request, device, key, nil); !errors.Is(err, test.want) {
 				t.Fatalf("Apply() = %v, want %v", err, test.want)
 			}
 			if s.Paused() || len(s.Report(false).Changes) != 0 {
@@ -150,7 +150,7 @@ func TestRefusals(t *testing.T) {
 		s, _ := newState(t)
 		request := valid
 		request.MAC = Sign(valid, "")
-		if err := s.Apply(request, device, ""); !errors.Is(err, ErrUnauthenticated) {
+		if err := s.Apply(request, device, "", nil); !errors.Is(err, ErrUnauthenticated) {
 			t.Fatalf("Apply() = %v", err)
 		}
 	})
@@ -163,7 +163,7 @@ func TestReplayIsStale(t *testing.T) {
 	c.advance(time.Minute)
 	apply(t, s, resume(c.at))
 	for name, state := range map[string]*State{"running": s, "restarted": load(s.path, c.now)} {
-		if err := state.Apply(first, device, key); !errors.Is(err, ErrStale) || state.Paused() {
+		if err := state.Apply(first, device, key, nil); !errors.Is(err, ErrStale) || state.Paused() {
 			t.Fatalf("%s: replayed pause = %v, paused = %t", name, err, state.Paused())
 		}
 	}
@@ -229,5 +229,93 @@ func TestReportWithoutState(t *testing.T) {
 	}
 	if s.Paused() || s.InterruptedSince(0) || s.ResumedAt() != 0 {
 		t.Fatal("a missing state paused the Agent")
+	}
+}
+
+// Without the state file the Agent does not know which requests it applied, so
+// a pause sent before it started is not accepted again.
+func TestReplayAfterLosingTheFile(t *testing.T) {
+	s, c := newState(t)
+	first := pause(c.at, 4*time.Hour)
+	apply(t, s, first)
+	c.advance(time.Minute)
+	apply(t, s, resume(c.at))
+	c.advance(time.Minute)
+	for name, damage := range map[string]func() error{
+		"unreadable": func() error { return os.WriteFile(s.path, []byte("{"), 0o644) },
+		"missing":    func() error { return os.Remove(s.path) },
+	} {
+		if err := damage(); err != nil {
+			t.Fatal(err)
+		}
+		restarted := load(s.path, c.now)
+		if err := restarted.Apply(first, device, key, nil); !errors.Is(err, ErrStale) || restarted.Paused() {
+			t.Fatalf("%s: replayed pause = %v, paused = %t", name, err, restarted.Paused())
+		}
+		apply(t, restarted, pause(c.at, time.Hour))
+	}
+}
+
+func TestLateRequestIsRefused(t *testing.T) {
+	s, c := newState(t)
+	sent := c.at
+	c.advance(maxRequestAge + time.Second)
+	if err := s.Apply(pause(sent, 4*time.Hour), device, key, nil); !errors.Is(err, ErrExpired) || s.Paused() {
+		t.Fatalf("a pause that was under way for too long = %v", err)
+	}
+}
+
+func TestLongestPauseSurvivesClockCorrection(t *testing.T) {
+	s, c := newState(t)
+	// The clock of Hub is a little ahead, and that of the Agent is set back.
+	apply(t, s, pause(c.at.Add(2*time.Minute), MaxPause))
+	c.advance(-3 * time.Minute)
+	if !s.Paused() {
+		t.Fatal("setting the clock back ended the pause")
+	}
+}
+
+// A resume that cannot be stored must not be undone by a restart.
+func TestResumeIsStoredOnceTheDiskWorks(t *testing.T) {
+	s, c := newState(t)
+	apply(t, s, pause(c.at, 4*time.Hour))
+	path := s.path
+	// Replacing a directory that is not empty fails, like a disk that is full.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Minute)
+	apply(t, s, resume(c.at))
+	if s.Paused() || !s.unsaved {
+		t.Fatalf("paused = %t, unsaved = %t", s.Paused(), s.unsaved)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	s.tick()
+	if s.unsaved || load(path, c.now).current.IssuedAt != c.at.UnixMilli() {
+		t.Fatal("the resume was not stored once the disk worked again")
+	}
+}
+
+func TestUnlessPaused(t *testing.T) {
+	s, c := newState(t)
+	manual := false
+	start := func() { manual = true }
+	if !s.UnlessPaused(start) || !manual {
+		t.Fatal("an active Agent did not start")
+	}
+	if err := s.Apply(pause(c.at, time.Hour), device, key, func() { manual = false }); err != nil || manual {
+		t.Fatalf("Apply() = %v, manual recording = %t", err, manual)
+	}
+	if s.UnlessPaused(start) || manual {
+		t.Fatal("started during a pause")
+	}
+	var missing *State
+	if !missing.UnlessPaused(start) {
+		t.Fatal("an Agent without a state did not start")
 	}
 }

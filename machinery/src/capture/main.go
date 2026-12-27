@@ -18,6 +18,7 @@ import (
 	"github.com/kerberos-io/agent/machinery/src/encryption"
 	"github.com/kerberos-io/agent/machinery/src/models"
 	"github.com/kerberos-io/agent/machinery/src/packets"
+	"github.com/kerberos-io/agent/machinery/src/recordingstate"
 	"github.com/kerberos-io/agent/machinery/src/utils"
 	"github.com/kerberos-io/agent/machinery/src/video"
 	log "github.com/sirupsen/logrus"
@@ -325,6 +326,19 @@ func recordingPendingUpload(cloudDirectory, recordingName string) bool {
 	return false
 }
 
+// pausedFootage reports whether a packet must not start a recording: recording
+// is paused, or the packet is from before the last pause ended.
+func pausedFootage(state *recordingstate.State, pkt packets.Packet) bool {
+	return state.Paused() || pkt.CurrentTime < state.ResumedAt()
+}
+
+// pausedTrigger reports whether a trigger must not start or extend a
+// recording: recording is paused, or the trigger is from before the last pause
+// ended.
+func pausedTrigger(state *recordingstate.State, motion models.MotionDataPartial) bool {
+	return state.Paused() || (motion.QueuedAt != 0 && motion.QueuedAt < state.ResumedAt())
+}
+
 func HandleRecordStream(queue *packets.Queue, configDirectory string, configuration *models.Configuration, communication *models.Communication, rtspClient RTSPClient, mqttClient mqtt.Client, motionEvents <-chan models.MotionDataPartial) {
 
 	config := configuration.Config
@@ -478,7 +492,7 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 				// While recording is paused we keep reading and drop everything. After
 				// the pause, a packet that was already waiting is dropped as well: no
 				// footage from the pause may end up in the next recording.
-				if !start && (communication.RecordingState.Paused() || pkt.CurrentTime < communication.RecordingState.ResumedAt()) {
+				if !start && pausedFootage(communication.RecordingState, pkt) {
 					pkt = nextPkt
 					continue
 				}
@@ -492,6 +506,11 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 					if !valid && err != nil {
 						log.Debug("capture.main.HandleRecordStream(continuous): " + err.Error() + ".")
 						time.Sleep(5 * time.Second)
+						continue
+					}
+					// Validating can take seconds, in which recording may have been paused.
+					if pausedFootage(communication.RecordingState, pkt) {
+						pkt = nextPkt
 						continue
 					}
 
@@ -608,12 +627,24 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 			var videoTrack uint32
 			var audioTrack uint32
 
-			for motion := range motionEvents {
+			// A trigger from after a pause that came in while the recording from
+			// before that pause was still closing. It starts the next recording.
+			var waiting *models.MotionDataPartial
 
-				// While recording is paused, triggers are read and dropped, so they
-				// don't pile up and start a recording afterwards.
-				if communication.RecordingState.Paused() {
-					communication.StopManualRecording()
+			for {
+				var motion models.MotionDataPartial
+				if waiting != nil {
+					motion, waiting = *waiting, nil
+				} else {
+					var open bool
+					if motion, open = <-motionEvents; !open {
+						break
+					}
+				}
+
+				// Triggers from during a pause are read and dropped, so they don't
+				// pile up and start a recording afterwards.
+				if pausedTrigger(communication.RecordingState, motion) {
 					continue
 				}
 				// The queue holds the seconds before a trigger (pre-recording). Those
@@ -701,6 +732,13 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 					now = time.Now().UnixMilli()
 					select {
 					case motion := <-motionEvents:
+						if pausedTrigger(communication.RecordingState, motion) {
+							break
+						}
+						if communication.RecordingState.InterruptedSince(startRecording) {
+							waiting = &motion
+							break
+						}
 						motionTimestamp = now
 						log.Info("capture.main.HandleRecordStream(motiondetection): motion detected while recording. Expanding recording.")
 						numberOfChanges := motion.NumberOfChanges

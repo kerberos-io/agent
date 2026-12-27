@@ -10,11 +10,11 @@ describe('recordingPausedUntil', () => {
     expect(recordingPausedUntil({ state: 'active' }, 'en', now)).toBe('');
   });
 
-  it('is empty once the pause ended, also before the next refresh', () => {
+  it('trusts the Agent when the clock of the browser is ahead', () => {
     const until = at(2027, 0, 5, 16, 30);
     expect(
       recordingPausedUntil({ state: 'no_recording', until }, 'en', now)
-    ).toBe('');
+    ).toBe('16:30');
   });
 
   it('shows the time, also for the end of the day', () => {

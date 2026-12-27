@@ -4,6 +4,10 @@ type MotionDataPartial struct {
 	Timestamp       int64           `json:"timestamp" bson:"timestamp"`
 	NumberOfChanges int             `json:"numberOfChanges" bson:"numberOfChanges"`
 	Rectangle       MotionRectangle `json:"rectangle" bson:"rectangle"`
+
+	// QueuedAt is when the trigger was handed to the recorder (unix
+	// milliseconds, clock of the Agent). TrySendMotion sets it.
+	QueuedAt int64 `json:"-" bson:"-"`
 }
 
 type MotionDataFull struct {

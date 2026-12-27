@@ -18,7 +18,7 @@ type Error string
 const (
 	ErrUnauthenticated Error = "unauthenticated" // not signed for this Agent
 	ErrInvalid         Error = "invalid"         // unknown state, or a pause without an end
-	ErrExpired         Error = "expired"         // the pause is already over
+	ErrExpired         Error = "expired"         // the pause is already over, or the request arrived too late
 	ErrTooLong         Error = "too_long"        // the pause is longer than MaxPause
 	ErrStale           Error = "stale"           // a newer request was applied already
 	ErrClock           Error = "clock"           // issued ahead of the Agent's clock
@@ -64,8 +64,10 @@ func authenticated(request Request, deviceKey, hubPrivateKey string) bool {
 }
 
 // Apply checks a request and pauses or resumes recording. It returns an Error
-// when the request is refused; the state is then unchanged.
-func (s *State) Apply(request Request, deviceKey, hubPrivateKey string) error {
+// when the request is refused; the state is then unchanged. onPause runs when a
+// pause is applied, before anything started with UnlessPaused can follow. It
+// must not use the State.
+func (s *State) Apply(request Request, deviceKey, hubPrivateKey string, onPause func()) error {
 	if s == nil {
 		return ErrInvalid
 	}
@@ -88,11 +90,13 @@ func (s *State) Apply(request Request, deviceKey, hubPrivateKey string) error {
 		return ErrInvalid
 	case time.UnixMilli(request.IssuedAt).Sub(now) > maxClockSkew:
 		return ErrClock
-	case request.IssuedAt <= s.current.IssuedAt:
+	case request.IssuedAt <= s.current.IssuedAt || s.beforeUnknownLocked(request.IssuedAt):
 		return ErrStale
+	case now.Sub(time.UnixMilli(request.IssuedAt)) > maxRequestAge:
+		return ErrExpired
 	case pause && request.Until <= now.Unix():
 		return ErrExpired
-	case pause && time.Unix(request.Until, 0).Sub(now) > MaxPause:
+	case pause && time.Unix(request.Until, 0).Sub(now) > MaxPause+maxClockSkew:
 		return ErrTooLong
 	}
 
@@ -109,6 +113,9 @@ func (s *State) Apply(request Request, deviceKey, hubPrivateKey string) error {
 		s.resumedAt = now.UnixMilli()
 	}
 	s.changeLocked(next, now.Unix(), request.RequestedBy)
+	if pause && onPause != nil {
+		onPause()
+	}
 
 	entry := log.WithField("requested_by", request.RequestedBy)
 	if pause {
@@ -119,4 +126,11 @@ func (s *State) Apply(request Request, deviceKey, hubPrivateKey string) error {
 		entry.WithFields(fields("recording_resumed")).Info("Recording resumed from Kerberos Hub")
 	}
 	return nil
+}
+
+// beforeUnknownLocked reports whether a request is from before the Agent
+// started without a readable state file. When the clock was set back since, that
+// moment means nothing and only maxRequestAge applies.
+func (s *State) beforeUnknownLocked(issuedAt int64) bool {
+	return s.unknownUntil <= s.now().UnixMilli() && issuedAt < s.unknownUntil
 }

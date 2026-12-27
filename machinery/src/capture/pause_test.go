@@ -130,7 +130,7 @@ func (r *recorder) request(state string, until int64) {
 	r.issued = max(r.issued+1, time.Now().UnixMilli())
 	request := recordingstate.Request{DeviceID: pauseDevice, IssuedAt: r.issued, DesiredState: state, Until: until, RequestedBy: "u1"}
 	request.MAC = recordingstate.Sign(request, pauseKey)
-	if err := r.state.Apply(request, pauseDevice, pauseKey); err != nil {
+	if err := r.state.Apply(request, pauseDevice, pauseKey, nil); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -259,4 +259,36 @@ func TestPauseStopsMotionRecording(t *testing.T) {
 	r.pause()
 	r.waitFor("recording to resume", func() bool { return r.queued() == 2 })
 	r.assertNothingFrom(pausedAt, resumedAt)
+}
+
+// Triggers wait in a channel while a recording closes. One from during the
+// pause must not record after it, one from after the pause must.
+func TestTriggersThatWaitedAroundAPause(t *testing.T) {
+	r := startRecorder(t, "false")
+	trigger := func() {
+		r.motion <- models.MotionDataPartial{NumberOfChanges: 1000, QueuedAt: time.Now().UnixMilli()}
+	}
+	time.Sleep(600 * time.Millisecond)
+	trigger()
+	time.Sleep(600 * time.Millisecond)
+
+	// Everything within one group of pictures: the recording is still open.
+	r.pause()
+	during := models.MotionDataPartial{NumberOfChanges: 1000, QueuedAt: time.Now().UnixMilli()}
+	time.Sleep(5 * time.Millisecond)
+	r.resume()
+	r.motion <- during
+	r.waitFor("the running recording to close", func() bool { return r.queued() == 1 })
+	time.Sleep(2500 * time.Millisecond)
+	if got := r.queued(); got != 1 {
+		t.Fatalf("a trigger from during the pause made a recording: %d", got)
+	}
+
+	trigger()
+	time.Sleep(600 * time.Millisecond)
+	r.pause()
+	r.resume()
+	time.Sleep(5 * time.Millisecond)
+	trigger()
+	r.waitFor("the trigger after the pause to record", func() bool { return r.queued() == 3 })
 }

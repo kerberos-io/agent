@@ -32,6 +32,10 @@ const (
 	// maxClockSkew is how far a request may be issued ahead of the Agent's clock.
 	maxClockSkew = 5 * time.Minute
 
+	// maxRequestAge is how long a request may be under way. A message that a
+	// broker delivers or replays later must not stop a camera from recording.
+	maxRequestAge = 10 * time.Minute
+
 	// maxChanges is how many changes are kept and reported.
 	maxChanges = 10
 )
@@ -72,7 +76,12 @@ type State struct {
 	path      string
 	current   stored
 	resumedAt int64 // end of the last pause (unix ms), 0 when there was none
-	onExpire  func()
+	unsaved   bool  // the file does not hold the current state
+	// unknownUntil is when the Agent started without a readable state file (unix
+	// ms), 0 otherwise. Which requests were applied before is then not known, so
+	// all of them are refused as already applied.
+	unknownUntil int64
+	onExpire     func()
 }
 
 // Load reads the state file of the Agent. A missing or unreadable file means
@@ -85,6 +94,7 @@ func load(path string, now func() time.Time) *State {
 	s := &State{now: now, path: path, current: stored{State: Active}}
 	contents, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
+		s.unknownUntil = now().UnixMilli()
 		return s
 	}
 	var current stored
@@ -94,6 +104,7 @@ func load(path string, now func() time.Time) *State {
 	if err != nil {
 		log.WithError(err).WithFields(fields("state_unreadable")).
 			Error("Could not read the recording state; recording is active")
+		s.unknownUntil = now().UnixMilli()
 		return s
 	}
 	if current.State != NoRecording {
@@ -177,8 +188,22 @@ func (s *State) OnExpire(callback func()) {
 	s.onExpire = callback
 }
 
-// Run ends a pause on time, also when nothing else looks at the state. It
-// returns when ctx is done.
+// UnlessPaused runs start and returns true, or returns false while recording is
+// paused. No pause is applied while start runs. start must not use the State.
+func (s *State) UnlessPaused(start func()) bool {
+	if s != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.pausedLocked() {
+			return false
+		}
+	}
+	start()
+	return true
+}
+
+// Run ends a pause on time, also when nothing else looks at the state, and
+// retries a failed write. It returns when ctx is done.
 func (s *State) Run(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -187,8 +212,21 @@ func (s *State) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.Paused()
+			s.tick()
 		}
+	}
+}
+
+func (s *State) tick() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireLocked()
+	if s.unsaved && writeFile(s.path, s.current) == nil {
+		s.unsaved = false
+		log.WithFields(fields("state_stored")).Info("Stored the recording state after an earlier failure")
 	}
 }
 
@@ -199,7 +237,8 @@ func (s *State) pausedLocked() bool {
 	}
 	// A clock far behind (a board without a battery-backed clock, before time
 	// synchronisation) would stretch the pause for years.
-	return time.Unix(s.current.Until, 0).Sub(s.now()) <= MaxPause
+	// The margin keeps the longest pause active when the clock is corrected.
+	return time.Unix(s.current.Until, 0).Sub(s.now()) <= MaxPause+2*maxClockSkew
 }
 
 func (s *State) expireLocked() {
@@ -230,9 +269,17 @@ func (s *State) changeLocked(next stored, at int64, by string) {
 	}
 	next.Changes = changes
 	s.current = next
-	if err := writeFile(s.path, s.current); err != nil {
+	err := writeFile(s.path, s.current)
+	s.unsaved = err != nil
+	if err != nil {
 		log.WithError(err).WithFields(fields("state_store_failed")).
 			Error("Could not store the recording state; it is lost when the Agent restarts")
+		// An older pause in the file would come back after a restart. Removing
+		// the file works on a full disk; otherwise Run keeps trying to write it.
+		if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.WithError(err).WithFields(fields("state_remove_failed")).
+				Error("Could not remove the outdated recording state")
+		}
 	}
 }
 

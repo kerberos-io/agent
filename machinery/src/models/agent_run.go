@@ -307,6 +307,7 @@ func (r *AgentRun) TrySendMotion(motion MotionDataPartial) bool {
 	if r.channelsClosed {
 		return false
 	}
+	motion.QueuedAt = time.Now().UnixMilli()
 	select {
 	case r.motionEvents <- motion:
 		return true
