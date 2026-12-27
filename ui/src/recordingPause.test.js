@@ -11,10 +11,8 @@ describe('recordingPausedUntil', () => {
   });
 
   it('trusts the Agent when the clock of the browser is ahead', () => {
-    const until = at(2027, 0, 5, 16, 30);
-    expect(
-      recordingPausedUntil({ state: 'no_recording', until }, 'en', now)
-    ).toBe('16:30');
+    const paused = { state: 'no_recording', until: at(2027, 0, 5, 16, 30) };
+    expect(recordingPausedUntil(paused, 'en', now)).toBe('16:30');
   });
 
   it('shows the time, also for the end of the day', () => {
@@ -25,12 +23,8 @@ describe('recordingPausedUntil', () => {
   });
 
   it('adds the date when it is after midnight', () => {
-    const until = at(2027, 0, 6, 8, 0);
-    const text = recordingPausedUntil(
-      { state: 'no_recording', until },
-      'en',
-      now
-    );
+    const paused = { state: 'no_recording', until: at(2027, 0, 6, 8, 0) };
+    const text = recordingPausedUntil(paused, 'en', now);
     expect(text).toContain('Jan 6');
     expect(text).toContain('08:00');
   });

@@ -513,10 +513,8 @@ class Dashboard extends React.Component {
         : t('dashboard.not_connected');
     }
 
-    const pausedUntil = recordingPausedUntil(
-      dashboard.recordingState,
-      i18n.language
-    );
+    const { recordingState } = dashboard;
+    const pausedUntil = recordingPausedUntil(recordingState, i18n.language);
 
     return (
       <div id="dashboard">
