@@ -3,6 +3,7 @@ package recordingstate
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -133,6 +134,7 @@ func TestRefusals(t *testing.T) {
 		"no issue time":     {signed(Request{DeviceID: device, DesiredState: Active}), ErrInvalid},
 		"already over":      {pause(c.at, -time.Minute), ErrExpired},
 		"too long":          {pause(c.at, MaxPause+maxClockSkew+time.Second), ErrTooLong},
+		"never ends":        {signed(Request{DeviceID: device, IssuedAt: valid.IssuedAt, DesiredState: NoRecording, Until: math.MaxInt64 - 807}), ErrTooLong},
 		"agent clock":       {pause(c.at.Add(6*time.Minute), time.Hour), ErrClock},
 	}
 	for name, test := range tests {

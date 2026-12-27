@@ -238,7 +238,7 @@ func (s *State) pausedLocked() bool {
 	// A clock far behind (a board without a battery-backed clock, before time
 	// synchronisation) would stretch the pause for years.
 	// The margin keeps the longest pause active when the clock is corrected.
-	return time.Unix(s.current.Until, 0).Sub(s.now()) <= MaxPause+2*maxClockSkew
+	return s.current.Until <= s.now().Add(MaxPause+2*maxClockSkew).Unix()
 }
 
 func (s *State) expireLocked() {

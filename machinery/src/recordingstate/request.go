@@ -96,7 +96,7 @@ func (s *State) Apply(request Request, deviceKey, hubPrivateKey string, onPause 
 		return ErrExpired
 	case pause && request.Until <= now.Unix():
 		return ErrExpired
-	case pause && time.Unix(request.Until, 0).Sub(now) > MaxPause+maxClockSkew:
+	case pause && request.Until > now.Add(MaxPause+maxClockSkew).Unix():
 		return ErrTooLong
 	}
 
