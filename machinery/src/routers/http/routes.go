@@ -73,7 +73,7 @@ func AddRoutes(r *gin.Engine, authMiddleware *jwt.GinJWTMiddleware, configDirect
 
 			// Will verify the persistence settings.
 			api.POST("/persistence/verify", func(c *gin.Context) {
-				cloud.VerifyPersistence(c, configDirectory, configuration.Config.HubURI, savedVaultURI(configuration.Config.KStorage))
+				cloud.VerifyPersistence(c, configDirectory, configuration.Config.HubURI, savedVaultURI(configuration.Config.KStorage), savedS3CompatibleEndpoint(configuration.Config.S3Compatible))
 			})
 
 			// Will verify the secondary persistence settings.
@@ -130,4 +130,14 @@ func savedVaultURI(storage *models.KStorage) string {
 		return ""
 	}
 	return storage.URI
+}
+
+// savedS3CompatibleEndpoint returns the S3-compatible storage endpoint from the
+// saved configuration, which is the only endpoint a persistence verify request
+// may contact.
+func savedS3CompatibleEndpoint(storage *models.S3Compat) string {
+	if storage == nil {
+		return ""
+	}
+	return storage.Endpoint
 }
