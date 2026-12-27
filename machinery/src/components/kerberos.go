@@ -999,6 +999,7 @@ func GetDashboard(c *gin.Context, configDirectory string, configuration *models.
 		"recovery":           communication.RecoveryTelemetry(),
 		"days":               days,
 		"latestEvents":       latestEvents,
+		"recordingState":     communication.RecordingState.Report(configuration.Config.Capture.Recording == "false"),
 	})
 }
 

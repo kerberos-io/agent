@@ -33,6 +33,7 @@
     "configure_connection": "接続の構成",
     "no_events": "イベントなし",
     "no_events_description": "記録が見つかりません。Kerberos エージェントが正しく構成されていることを確認してください。",
+    "recording_paused": "録画は {{time}} まで一時停止中です。一時停止は Kerberos Hub で設定されました。",
     "motion_detected": "モーションが検出されました",
     "live_view": "ライブビュー",
     "loading_live_view": "ライブビューを読み込んでいます",

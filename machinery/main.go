@@ -14,6 +14,7 @@ import (
 	"github.com/kerberos-io/agent/machinery/src/components"
 	"github.com/kerberos-io/agent/machinery/src/models"
 	"github.com/kerberos-io/agent/machinery/src/onvif"
+	"github.com/kerberos-io/agent/machinery/src/recordingstate"
 	log "github.com/sirupsen/logrus"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -290,7 +291,9 @@ func main() {
 			// Bootstrapping the agent
 			communication := models.Communication{
 				HandleBootstrap: make(chan string, 1),
+				RecordingState:  recordingstate.Load(configDirectory),
 			}
+			go communication.RecordingState.Run(ctx)
 
 			log.WithFields(log.Fields{
 				"component": "agent",

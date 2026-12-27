@@ -145,10 +145,7 @@ func manualRecordingExpired(communication *models.Communication, now int64) bool
 	} else {
 		log.Info("capture.main.HandleRecordStream(motiondetection): auto-stopping manual recording, maximum duration reached.")
 	}
-	communication.IsRecordingManual.UnSet()
-	communication.RecordingManualHeartbeat.Store(0)
-	communication.RecordingManualStart.Store(0)
-	communication.RecordingManualHeartbeatSeen.UnSet()
+	communication.StopManualRecording()
 	return true
 }
 
@@ -336,10 +333,7 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 
 	// Start each capture session with manual recording off, so a leftover
 	// request from before a restart/reconnect doesn't silently persist.
-	communication.IsRecordingManual.UnSet()
-	communication.RecordingManualHeartbeat.Store(0)
-	communication.RecordingManualStart.Store(0)
-	communication.RecordingManualHeartbeatSeen.UnSet()
+	communication.StopManualRecording()
 
 	if config.Capture.Recording == "false" {
 		log.Info("capture.main.HandleRecordStream(): disabled, we will not record anything.")
@@ -420,7 +414,8 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 				now := time.Now().UnixMilli()
 
 				if start && // If already recording and current frame is a keyframe and we should stop recording
-					nextPkt.IsKeyFrame && (startRecording+postRecording-now <= 0 || now-startRecording > maxRecordingPeriod-500) {
+					nextPkt.IsKeyFrame && (startRecording+postRecording-now <= 0 || now-startRecording > maxRecordingPeriod-500 ||
+					communication.RecordingState.InterruptedSince(startRecording)) {
 
 					// Write the last packet before closing the recording.
 					writeSampleToMP4(mp4Video, videoTrack, audioTrack, pkt)
@@ -478,6 +473,14 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 
 					// Clean up the recording directory if necessary.
 					CleanupRecordingDirectory(configDirectory, configuration)
+				}
+
+				// While recording is paused we keep reading and drop everything. After
+				// the pause, a packet that was already waiting is dropped as well: no
+				// footage from the pause may end up in the next recording.
+				if !start && (communication.RecordingState.Paused() || pkt.CurrentTime < communication.RecordingState.ResumedAt()) {
+					pkt = nextPkt
+					continue
 				}
 
 				// If not yet started and a keyframe, let's make a recording
@@ -607,6 +610,16 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 
 			for motion := range motionEvents {
 
+				// While recording is paused, triggers are read and dropped, so they
+				// don't pile up and start a recording afterwards.
+				if communication.RecordingState.Paused() {
+					communication.StopManualRecording()
+					continue
+				}
+				// The queue holds the seconds before a trigger (pre-recording). Those
+				// from before the end of a pause must not be recorded.
+				lastRecordingTime = max(lastRecordingTime, communication.RecordingState.ResumedAt())
+
 				// Get as much packets we need.
 				var cursorError error
 				var pkt packets.Packet
@@ -704,6 +717,13 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 					// missed "stop" message can't keep the camera recording forever.
 					if communication.IsRecordingManual.IsSet() && !manualRecordingExpired(communication, now) {
 						motionTimestamp = now
+					}
+
+					// Recording is paused: close at the next keyframe, or right away when
+					// nothing was written yet.
+					if communication.RecordingState.InterruptedSince(startRecording) && (!start || nextPkt.IsKeyFrame) {
+						log.Info("capture.main.HandleRecordStream(motiondetection): recording is paused, closing recording.")
+						break
 					}
 
 					if start && (motionTimestamp+postRecording-now < 0 || now-startRecording > maxRecordingPeriod-500) && nextPkt.IsKeyFrame {

@@ -239,6 +239,17 @@ type RecordPayload struct {
 	Heartbeat bool `json:"heartbeat"`
 }
 
+// UpdateStatePayload pauses or resumes recording, see recordingstate.Request.
+// The Agent always answers with "acknowledge-update-state".
+type UpdateStatePayload struct {
+	Timestamp    int64  `json:"timestamp"`
+	IssuedAt     int64  `json:"issued_at"`       // unix milliseconds, the newest request wins
+	DesiredState string `json:"desired_state"`   // "no_recording" or "active"
+	Until        int64  `json:"until,omitempty"` // unix seconds, absent when resuming
+	RequestedBy  string `json:"requested_by"`    // id of the Hub user
+	MAC          string `json:"mac"`             // see recordingstate.Sign
+}
+
 // We received a preset position request, we'll request it through onvif and send it back.
 type PTZPositionPayload struct {
 	Timestamp int64 `json:"timestamp"` // timestamp of the preset request.

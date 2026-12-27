@@ -33,6 +33,7 @@
     "configure_connection": "Verbindungseinstellungen",
     "no_events": "Keine Ereignisse",
     "no_events_description": "Es konnten keine Ereignisse gefunden werden. Stelle sicher das der Kerberos Agent richtig konfiguriert ist.",
+    "recording_paused": "Die Aufnahme ist bis {{time}} pausiert. Die Pause wurde in Kerberos Hub eingestellt.",
     "motion_detected": "Bewegung erkannt",
     "live_view": "Live Übertragung",
     "loading_live_view": "Live Übertragung laden",

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kerberos-io/agent/machinery/src/packets"
+	"github.com/kerberos-io/agent/machinery/src/recordingstate"
 	"github.com/tevino/abool"
 )
 
@@ -143,15 +144,26 @@ type Communication struct {
 	// viewer that starts a recording but never heartbeats (an older frontend)
 	// still records up to the max-duration cap instead of being cut off early.
 	RecordingManualHeartbeatSeen *abool.AtomicBool
-	Image                        string
-	CameraConnected              atomic.Bool
-	MainStreamConnected          atomic.Bool
-	SubStreamConnected           atomic.Bool
-	HasBackChannel               atomic.Bool
-	mainStreamTelemetry          streamRuntimeTelemetry
-	subStreamTelemetry           streamRuntimeTelemetry
-	hubTelemetry                 hubRuntimeTelemetry
-	recovery                     recoveryTelemetry
+	// RecordingState tells whether Kerberos Hub paused recording. It outlives a
+	// camera run, so a reconnect or a configuration change doesn't end a pause.
+	RecordingState      *recordingstate.State
+	Image               string
+	CameraConnected     atomic.Bool
+	MainStreamConnected atomic.Bool
+	SubStreamConnected  atomic.Bool
+	HasBackChannel      atomic.Bool
+	mainStreamTelemetry streamRuntimeTelemetry
+	subStreamTelemetry  streamRuntimeTelemetry
+	hubTelemetry        hubRuntimeTelemetry
+	recovery            recoveryTelemetry
+}
+
+// StopManualRecording ends a recording started from the live view.
+func (c *Communication) StopManualRecording() {
+	c.IsRecordingManual.UnSet()
+	c.RecordingManualHeartbeat.Store(0)
+	c.RecordingManualStart.Store(0)
+	c.RecordingManualHeartbeatSeen.UnSet()
 }
 
 func (c *Communication) streamTelemetry(stream StreamKind) *streamRuntimeTelemetry {
