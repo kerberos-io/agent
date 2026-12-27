@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"math/rand"
@@ -26,6 +27,7 @@ import (
 	"github.com/kerberos-io/agent/machinery/src/encryption"
 	"github.com/kerberos-io/agent/machinery/src/models"
 	"github.com/kerberos-io/agent/machinery/src/onvif"
+	"github.com/kerberos-io/agent/machinery/src/recordingstate"
 	"github.com/kerberos-io/agent/machinery/src/webrtc"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/net/proxy"
@@ -527,6 +529,11 @@ func MQTTListenerHandler(mqttClient mqtt.Client, hubKey string, configDirectory 
 	if hubKey == "" {
 		log.Info("routers.mqtt.main.MQTTListenerHandler(): no hub key provided, not subscribing to kerberos/hub/{hubkey}")
 	} else {
+		// Tell open Hub pages when a pause ends by itself.
+		communication.RecordingState.OnExpire(func() {
+			acknowledgeUpdateState(mqttClient, hubKey, "", nil, configuration, communication)
+		})
+
 		agentListener := fmt.Sprintf("kerberos/agent/%s", hubKey)
 		token := mqttClient.Subscribe(agentListener, 1, func(c mqtt.Client, msg mqtt.Message) {
 
@@ -649,6 +656,8 @@ func MQTTListenerHandler(mqttClient mqtt.Client, hubKey string, configDirectory 
 				switch payload.Action {
 				case "record":
 					go HandleRecording(mqttClient, hubKey, payload, configuration, communication)
+				case "update-state":
+					go HandleUpdateState(mqttClient, hubKey, message.Mid, payload, configuration, communication)
 				case "get-audio-backchannel":
 					HandleAudio(mqttClient, hubKey, payload, configuration, communication)
 				case "get-ptz-position":
@@ -715,45 +724,115 @@ func HandleRecording(mqttClient mqtt.Client, hubKey string, payload models.Paylo
 	}
 
 	if recordPayload.Recording {
-		now := time.Now().UnixMilli()
-		if recordPayload.Heartbeat {
-			// Keep-alive from a viewer that supports heartbeats. Only refresh while
-			// a manual recording is actually running; if it already auto-stopped
-			// (heartbeat timeout / max duration) we IGNORE it so a stray heartbeat
-			// can't restart a recording we just ended. Seeing a heartbeat also arms
-			// the recorder's heartbeat-timeout auto-stop.
-			if communication.IsRecordingManual.IsSet() {
-				communication.RecordingManualHeartbeat.Store(now)
-				communication.RecordingManualHeartbeatSeen.Set()
-				log.Debug("routers.mqtt.main.HandleRecording(): manual recording heartbeat received.")
-			} else {
-				log.Debug("routers.mqtt.main.HandleRecording(): ignoring heartbeat, no active manual recording.")
-			}
-		} else {
-			// Explicit start from the live view (record button). Start a manual
-			// recording and keep it running — the motion recorder honours
-			// communication.IsRecordingManual and won't auto-close on the
-			// post-recording timeout while it's set. We also inject a motion event
-			// so the recording starts immediately, even when nothing is moving.
-			communication.RecordingManualHeartbeat.Store(now)
-			if communication.IsRecordingManual.SetToIf(false, true) {
-				communication.RecordingManualStart.Store(now)
-				communication.RecordingManualHeartbeatSeen.UnSet()
-				log.Info("routers.mqtt.main.HandleRecording(): manual recording started.")
-				if !communication.TrySendMotion(models.MotionDataPartial{Timestamp: timestamp, NumberOfChanges: 100000000}) {
-					log.Warn("routers.mqtt.main.HandleRecording(): motion channel full, manual recording start not queued.")
-				}
-			}
+		// Not while a pause is being applied: a start that slips in after the
+		// pause ended manual recording would still be on when the pause ends.
+		if !communication.RecordingState.UnlessPaused(func() {
+			startManualRecording(recordPayload, timestamp, communication)
+		}) {
+			log.Info("routers.mqtt.main.HandleRecording(): ignoring manual recording, recording is paused.")
 		}
 	} else {
 		// Stop the manual recording; the motion recorder closes the clip once the
 		// post-recording window elapses. Clear the heartbeat/start markers too.
 		log.Info("routers.mqtt.main.HandleRecording(): manual recording stopped.")
-		communication.IsRecordingManual.UnSet()
-		communication.RecordingManualHeartbeat.Store(0)
-		communication.RecordingManualStart.Store(0)
-		communication.RecordingManualHeartbeatSeen.UnSet()
+		communication.StopManualRecording()
 	}
+}
+
+func startManualRecording(recordPayload models.RecordPayload, timestamp int64, communication *models.Communication) {
+	now := time.Now().UnixMilli()
+	if recordPayload.Heartbeat {
+		// Keep-alive from a viewer that supports heartbeats. Only refresh while
+		// a manual recording is actually running; if it already auto-stopped
+		// (heartbeat timeout / max duration) we IGNORE it so a stray heartbeat
+		// can't restart a recording we just ended. Seeing a heartbeat also arms
+		// the recorder's heartbeat-timeout auto-stop.
+		if communication.IsRecordingManual.IsSet() {
+			communication.RecordingManualHeartbeat.Store(now)
+			communication.RecordingManualHeartbeatSeen.Set()
+			log.Debug("routers.mqtt.main.HandleRecording(): manual recording heartbeat received.")
+		} else {
+			log.Debug("routers.mqtt.main.HandleRecording(): ignoring heartbeat, no active manual recording.")
+		}
+	} else {
+		// Explicit start from the live view (record button). Start a manual
+		// recording and keep it running — the motion recorder honours
+		// communication.IsRecordingManual and won't auto-close on the
+		// post-recording timeout while it's set. We also inject a motion event
+		// so the recording starts immediately, even when nothing is moving.
+		communication.RecordingManualHeartbeat.Store(now)
+		if communication.IsRecordingManual.SetToIf(false, true) {
+			communication.RecordingManualStart.Store(now)
+			communication.RecordingManualHeartbeatSeen.UnSet()
+			log.Info("routers.mqtt.main.HandleRecording(): manual recording started.")
+			if !communication.TrySendMotion(models.MotionDataPartial{Timestamp: timestamp, NumberOfChanges: 100000000}) {
+				log.Warn("routers.mqtt.main.HandleRecording(): motion channel full, manual recording start not queued.")
+			}
+		}
+	}
+}
+
+// HandleUpdateState pauses or resumes recording and always answers, so Hub never
+// has to guess whether a camera stopped recording.
+func HandleUpdateState(mqttClient mqtt.Client, hubKey string, mid string, payload models.Payload, configuration *models.Configuration, communication *models.Communication) {
+	jsonData, _ := json.Marshal(payload.Value)
+	var request models.UpdateStatePayload
+	err := json.Unmarshal(jsonData, &request)
+	if err != nil {
+		err = recordingstate.ErrInvalid
+	} else {
+		err = communication.RecordingState.Apply(recordingstate.Request{
+			DeviceID:     payload.DeviceId,
+			IssuedAt:     request.IssuedAt,
+			DesiredState: request.DesiredState,
+			Until:        request.Until,
+			RequestedBy:  request.RequestedBy,
+			MAC:          request.MAC,
+		}, configuration.Config.Key, configuration.Config.HubPrivateKey, communication.StopManualRecording)
+	}
+	if err != nil {
+		log.WithError(err).WithFields(log.Fields{
+			"component": "routers/mqtt",
+			"event":     "update_state_refused",
+		}).Warn("Refused a request to pause or resume recording")
+	}
+	acknowledgeUpdateState(mqttClient, hubKey, mid, err, configuration, communication)
+}
+
+// acknowledgeUpdateState publishes the current recording state. mid is the
+// request it answers, empty when a pause ended by itself.
+func acknowledgeUpdateState(mqttClient mqtt.Client, hubKey string, mid string, refused error, configuration *models.Configuration, communication *models.Communication) {
+	report := communication.RecordingState.Report(false)
+	value := map[string]interface{}{
+		"ok":         refused == nil,
+		"state":      report.State,
+		"agent_time": time.Now().Unix(),
+	}
+	if mid != "" {
+		value["mid"] = mid
+	}
+	if report.Until != 0 {
+		value["until"] = report.Until
+	}
+	var code recordingstate.Error
+	if errors.As(refused, &code) {
+		value["error"] = string(code)
+	}
+	message, err := models.PackageMQTTMessage(configuration, models.Message{
+		Payload: models.Payload{
+			Action:   "acknowledge-update-state",
+			DeviceId: configuration.Config.Key,
+			Value:    value,
+		},
+	})
+	if err != nil {
+		log.WithError(err).WithFields(log.Fields{
+			"component": "routers/mqtt",
+			"event":     "update_state_packaging_failed",
+		}).Error("Failed to package the recording state message")
+		return
+	}
+	mqttClient.Publish("kerberos/hub/"+hubKey, 2, false, message)
 }
 
 func HandleAudio(mqttClient mqtt.Client, hubKey string, payload models.Payload, configuration *models.Configuration, communication *models.Communication) {

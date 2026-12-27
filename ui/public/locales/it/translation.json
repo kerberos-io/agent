@@ -33,6 +33,7 @@
     "configure_connection": "Configura connessione",
     "no_events": "Nessun evento",
     "no_events_description": "Non sono state trovate registrazioni, assicurati che il Kerberos Agent sia configurato correttamente.",
+    "recording_paused": "La registrazione è in pausa fino alle {{time}}. La pausa è stata impostata in Hub.",
     "motion_detected": "Movimento rilevato",
     "live_view": "Vista in diretta",
     "loading_live_view": "Caricamento vista in diretta",

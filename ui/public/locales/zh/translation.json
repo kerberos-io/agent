@@ -33,6 +33,7 @@
     "configure_connection": "配置连接",
     "no_events": "无事件",
     "no_events_description": "没有发现录像，请确保正确配置了 Kerberos Agent。",
+    "recording_paused": "录像已暂停至 {{time}}。此暂停在 Hub 中设置。",
     "motion_detected": "检测到运动",
     "live_view": "实时视图",
     "loading_live_view": "加载实时视图",

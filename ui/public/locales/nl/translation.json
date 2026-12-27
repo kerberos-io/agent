@@ -33,6 +33,7 @@
     "configure_connection": "Configureer verbinding",
     "no_events": "Geen opnames",
     "no_events_description": "Geen opnames gevonden, zorg ervoor dat je Kerberos Agent geconfigureerd is.",
+    "recording_paused": "De opname is gepauzeerd tot {{time}}. De pauze is ingesteld in Hub.",
     "motion_detected": "Beweging gedetecteerd",
     "live_view": "Live weergave",
     "loading_live_view": "Live view laden",

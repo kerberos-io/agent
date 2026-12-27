@@ -33,6 +33,7 @@
     "configure_connection": "Настроить подключение",
     "no_events": "Нет событий",
     "no_events_description": "Записи не найдены, убедитесь, что ваш Kerberos Agent правильно настроен.",
+    "recording_paused": "Запись приостановлена до {{time}}. Пауза задана в Hub.",
     "motion_detected": "Обнаружено движение",
     "live_view": "Прямая трансляция",
     "loading_live_view": "Загрузка трансляции",

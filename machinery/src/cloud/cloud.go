@@ -28,6 +28,7 @@ import (
 	"github.com/kerberos-io/agent/machinery/src/models"
 	"github.com/kerberos-io/agent/machinery/src/onvif"
 	"github.com/kerberos-io/agent/machinery/src/packets"
+	"github.com/kerberos-io/agent/machinery/src/recordingstate"
 	"github.com/kerberos-io/agent/machinery/src/utils"
 	"github.com/kerberos-io/agent/machinery/src/webrtc"
 	goonvif "github.com/kerberos-io/onvif"
@@ -756,47 +757,48 @@ loop:
 			if hubConfigured {
 
 				heartbeat := struct {
-					Key                 string          `json:"key"`
-					Version             string          `json:"version"`
-					HubEncryption       string          `json:"hub_encryption"`
-					E2EEncryption       string          `json:"e2e_encryption"`
-					Release             string          `json:"release"`
-					CPUId               string          `json:"cpuid"`
-					CloudUser           string          `json:"clouduser"`
-					CloudPublicKey      string          `json:"cloudpublickey"`
-					CameraName          string          `json:"cameraname"`
-					Enterprise          bool            `json:"enterprise"`
-					Hostname            string          `json:"hostname"`
-					Architecture        string          `json:"architecture"`
-					TotalMemory         string          `json:"totalMemory"`
-					UsedMemory          string          `json:"usedMemory"`
-					FreeMemory          string          `json:"freeMemory"`
-					ProcessMemory       string          `json:"processMemory"`
-					MacList             json.RawMessage `json:"mac_list"`
-					IPList              json.RawMessage `json:"ip_list"`
-					Board               string          `json:"board"`
-					Disk1Size           string          `json:"disk1size"`
-					Disk3Size           string          `json:"disk3size"`
-					DiskVdaSize         string          `json:"diskvdasize"`
-					Uptime              string          `json:"uptime"`
-					BootTime            string          `json:"boot_time"`
-					SiteID              string          `json:"siteID"`
-					Onvif               string          `json:"onvif"`
-					OnvifZoom           string          `json:"onvif_zoom"`
-					OnvifPanTilt        string          `json:"onvif_pantilt"`
-					OnvifPresets        string          `json:"onvif_presets"`
-					OnvifPresetsList    json.RawMessage `json:"onvif_presets_list"`
-					OnvifEventsList     json.RawMessage `json:"onvif_events_list"`
-					CameraConnected     string          `json:"cameraConnected"`
-					HasBackChannel      string          `json:"hasBackChannel"`
-					ContinuousRecording string          `json:"continuousRecording"`
-					LivePreviewHTTP     bool            `json:"livePreviewHttp"`
-					NumberOfFiles       string          `json:"numberoffiles"`
-					Timestamp           int64           `json:"timestamp"`
-					CameraType          string          `json:"cameratype"`
-					Docker              bool            `json:"docker"`
-					Kios                bool            `json:"kios"`
-					RaspberryPi         bool            `json:"raspberrypi"`
+					Key                 string                `json:"key"`
+					Version             string                `json:"version"`
+					HubEncryption       string                `json:"hub_encryption"`
+					E2EEncryption       string                `json:"e2e_encryption"`
+					Release             string                `json:"release"`
+					CPUId               string                `json:"cpuid"`
+					CloudUser           string                `json:"clouduser"`
+					CloudPublicKey      string                `json:"cloudpublickey"`
+					CameraName          string                `json:"cameraname"`
+					Enterprise          bool                  `json:"enterprise"`
+					Hostname            string                `json:"hostname"`
+					Architecture        string                `json:"architecture"`
+					TotalMemory         string                `json:"totalMemory"`
+					UsedMemory          string                `json:"usedMemory"`
+					FreeMemory          string                `json:"freeMemory"`
+					ProcessMemory       string                `json:"processMemory"`
+					MacList             json.RawMessage       `json:"mac_list"`
+					IPList              json.RawMessage       `json:"ip_list"`
+					Board               string                `json:"board"`
+					Disk1Size           string                `json:"disk1size"`
+					Disk3Size           string                `json:"disk3size"`
+					DiskVdaSize         string                `json:"diskvdasize"`
+					Uptime              string                `json:"uptime"`
+					BootTime            string                `json:"boot_time"`
+					SiteID              string                `json:"siteID"`
+					Onvif               string                `json:"onvif"`
+					OnvifZoom           string                `json:"onvif_zoom"`
+					OnvifPanTilt        string                `json:"onvif_pantilt"`
+					OnvifPresets        string                `json:"onvif_presets"`
+					OnvifPresetsList    json.RawMessage       `json:"onvif_presets_list"`
+					OnvifEventsList     json.RawMessage       `json:"onvif_events_list"`
+					CameraConnected     string                `json:"cameraConnected"`
+					HasBackChannel      string                `json:"hasBackChannel"`
+					ContinuousRecording string                `json:"continuousRecording"`
+					RecordingState      recordingstate.Report `json:"recordingState"`
+					LivePreviewHTTP     bool                  `json:"livePreviewHttp"`
+					NumberOfFiles       string                `json:"numberoffiles"`
+					Timestamp           int64                 `json:"timestamp"`
+					CameraType          string                `json:"cameratype"`
+					Docker              bool                  `json:"docker"`
+					Kios                bool                  `json:"kios"`
+					RaspberryPi         bool                  `json:"raspberrypi"`
 				}{
 					Key:                 config.Key,
 					Version:             kerberosAgentVersion,
@@ -832,6 +834,7 @@ loop:
 					CameraConnected:     cameraConnected,
 					HasBackChannel:      hasBackChannel,
 					ContinuousRecording: continuousRecording,
+					RecordingState:      communication.RecordingState.Report(config.Capture.Recording == "false"),
 					LivePreviewHTTP:     true,
 					NumberOfFiles:       "33",
 					Timestamp:           1564747908,

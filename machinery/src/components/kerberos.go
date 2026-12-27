@@ -999,6 +999,7 @@ func GetDashboard(c *gin.Context, configDirectory string, configuration *models.
 		"recovery":           communication.RecoveryTelemetry(),
 		"days":               days,
 		"latestEvents":       latestEvents,
+		"recordingState":     communication.RecordingState.Report(configuration.Config.Capture.Recording == "false"),
 	})
 }
 
@@ -1109,7 +1110,12 @@ func RestartAgent(c *gin.Context, communication *models.Communication) {
 // @Summary Make a recording.
 // @Description Make a recording.
 // @Success 200 {object} models.APIResponse
+// @Failure 409 {object} models.APIResponse "Recording is paused from Kerberos Hub"
 func MakeRecording(c *gin.Context, communication *models.Communication) {
+	if communication.RecordingState.Paused() {
+		c.JSON(409, gin.H{"recording": false, "error": "recording is paused"})
+		return
+	}
 	log.Info("components.Kerberos.MakeRecording(): sending signal to start recording.")
 	dataToPass := models.MotionDataPartial{
 		Timestamp:       time.Now().Unix(),

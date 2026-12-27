@@ -753,6 +753,10 @@ paths:
           description: OK
           schema:
             $ref: '#/definitions/models.APIResponse'
+        "409":
+          description: Recording is paused from Kerberos Hub
+          schema:
+            $ref: '#/definitions/models.APIResponse'
       summary: Make a recording.
       tags:
       - camera

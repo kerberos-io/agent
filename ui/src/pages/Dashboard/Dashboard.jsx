@@ -9,6 +9,7 @@ import {
   Breadcrumb,
   KPI,
   ImageCard,
+  InfoBar,
   Table,
   TableHeader,
   TableBody,
@@ -28,6 +29,7 @@ import ReactTooltip from 'react-tooltip';
 import config from '../../config';
 import { withToken } from '../../api/api';
 import { getConfig } from '../../actions/agent';
+import recordingPausedUntil from '../../recordingPause';
 
 function createUUID() {
   if (
@@ -491,7 +493,7 @@ class Dashboard extends React.Component {
   }
 
   render() {
-    const { dashboard, t, images } = this.props;
+    const { dashboard, t, i18n, images } = this.props;
     const { liveviewLoaded, liveviewMode, open, currentRecording } = this.state;
     const listenerCount = dashboard.webrtcReaders ? dashboard.webrtcReaders : 0;
 
@@ -510,6 +512,9 @@ class Dashboard extends React.Component {
         ? t('dashboard.connected')
         : t('dashboard.not_connected');
     }
+
+    const { recordingState } = dashboard;
+    const pausedUntil = recordingPausedUntil(recordingState, i18n.language);
 
     return (
       <div id="dashboard">
@@ -533,6 +538,15 @@ class Dashboard extends React.Component {
             />
           </Link>
         </Breadcrumb>
+
+        {pausedUntil && (
+          <div className="recording-paused">
+            <InfoBar
+              type="info"
+              message={t('dashboard.recording_paused', { time: pausedUntil })}
+            />
+          </div>
+        )}
 
         <div className="stats grid-container --four-columns">
           <KPI
@@ -742,6 +756,7 @@ Dashboard.propTypes = {
   connected: PropTypes.bool.isRequired,
   images: PropTypes.array.isRequired,
   t: PropTypes.func.isRequired,
+  i18n: PropTypes.shape({ language: PropTypes.string }).isRequired,
   dispatchSend: PropTypes.func.isRequired,
   dispatchGetConfig: PropTypes.func.isRequired,
 };
