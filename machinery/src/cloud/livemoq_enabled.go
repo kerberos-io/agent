@@ -306,6 +306,19 @@ func publishLiveStreamMoQ(ctx context.Context, config liveMoQConfig) error {
 	}
 	defer finishStream()
 
+	// Advertise the broadcast's route so consumers and peers can discover it.
+	// moq.dev/moq v0.7 makes CreateBroadcast produce an *unannounced* broadcast:
+	// frames written to it flow, but the broadcast stays "invisible and
+	// unroutable for local consumers and peers alike" until Announce is called
+	// (see BroadcastProducer.Announce). The pre-v0.7 library (moq-go v0.5)
+	// announced implicitly on publish, so this call was lost in the v0.7
+	// migration and every subscriber got an unroutable broadcast. The zero
+	// Route advertises this broadcast's exact path, which is what consumers
+	// request.
+	if err := broadcast.Announce(moq.Route{}); err != nil {
+		return fmt.Errorf("announce broadcast: %w", err)
+	}
+
 	// Publish the complete stream while watched and only keyframes while idle.
 	// `publishing` starts true so the track becomes discoverable on the relay
 	// before the first subscriber; after that, the subscriber watcher selects the
