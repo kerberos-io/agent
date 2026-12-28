@@ -13,9 +13,10 @@ var annexBStartCode = []byte{0x00, 0x00, 0x00, 0x01}
 // H264NormalizationStats reports malformed duplication removed from an access unit.
 type H264NormalizationStats struct {
 	DuplicateIDRNALUs int
-	// MalformedNALUs counts NAL units dropped because their forbidden_zero_bit
-	// was set, i.e. invalid H.264. A looped source (e.g. a virtual RTSP camera
-	// replaying a file) can emit such a garbage access unit at its loop splice.
+	// MalformedNALUs counts NAL units dropped because they are invalid H.264:
+	// their forbidden_zero_bit was set, or they carry NAL type 0 (unspecified).
+	// A looped source (e.g. a virtual RTSP camera replaying a file) can emit such
+	// a garbage access unit at its loop splice.
 	MalformedNALUs int
 }
 
@@ -60,6 +61,13 @@ func NormalizeH264AccessUnitWithStats(payload []byte) ([]byte, H264Normalization
 			continue
 		}
 		naluType := nalu[0] & 0x1f
+		// Drop NAL type 0 (unspecified): it is never valid coded video, and splice
+		// garbage from a looped source can surface as it. Forwarding it makes a
+		// strict downstream decoder reject the whole access unit.
+		if naluType == 0 {
+			stats.MalformedNALUs++
+			continue
+		}
 		if naluType == 7 || naluType == 8 || naluType == 5 {
 			duplicate := false
 			for _, existing := range normalized {
