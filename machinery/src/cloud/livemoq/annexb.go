@@ -13,6 +13,10 @@ var annexBStartCode = []byte{0x00, 0x00, 0x00, 0x01}
 // H264NormalizationStats reports malformed duplication removed from an access unit.
 type H264NormalizationStats struct {
 	DuplicateIDRNALUs int
+	// MalformedNALUs counts NAL units dropped because their forbidden_zero_bit
+	// was set, i.e. invalid H.264. A looped source (e.g. a virtual RTSP camera
+	// replaying a file) can emit such a garbage access unit at its loop splice.
+	MalformedNALUs int
 }
 
 // EnsureAnnexB restores the start code stripped by the Agent capture queue.
@@ -44,6 +48,15 @@ func NormalizeH264AccessUnitWithStats(payload []byte) ([]byte, H264Normalization
 	normalized := make([][]byte, 0, len(nalus))
 	for _, nalu := range nalus {
 		if len(nalu) == 0 || nalu[0]&0x1f == 9 {
+			continue
+		}
+		// Drop NAL units whose forbidden_zero_bit (bit 7 of the header byte) is
+		// set. Valid H.264 always clears it; when it is set the unit is malformed
+		// — which a looped source can emit at its splice point — and forwarding it
+		// makes a strict downstream decoder reject the whole access unit (and, in
+		// the MoQ publisher, tear down the broadcast).
+		if nalu[0]&0x80 != 0 {
+			stats.MalformedNALUs++
 			continue
 		}
 		naluType := nalu[0] & 0x1f

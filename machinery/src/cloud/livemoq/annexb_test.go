@@ -94,6 +94,37 @@ func TestNormalizeH264AccessUnitRemovesOnlyExactDuplicateIDRSlices(t *testing.T)
 	}
 }
 
+func TestNormalizeH264AccessUnitDropsForbiddenZeroBitNALUs(t *testing.T) {
+	startCode := []byte{0x00, 0x00, 0x00, 0x01}
+	sps := []byte{0x67, 0x42, 0x00, 0x1f}
+	// A NAL unit whose forbidden_zero_bit (bit 7 of the header) is set: invalid
+	// H.264, like the garbage access unit a looped source emits at its splice.
+	malformed := []byte{0x85, 0x88, 0x84}
+	idr := []byte{0x65, 0x88, 0x84}
+
+	payload := make([]byte, 0)
+	for _, nalu := range [][]byte{sps, malformed, idr} {
+		payload = append(payload, startCode...)
+		payload = append(payload, nalu...)
+	}
+
+	got, stats, err := NormalizeH264AccessUnitWithStats(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]byte, 0)
+	for _, nalu := range [][]byte{sps, idr} {
+		want = append(want, startCode...)
+		want = append(want, nalu...)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("NormalizeH264AccessUnitWithStats() = %x, want %x (malformed NALU not dropped)", got, want)
+	}
+	if stats.MalformedNALUs != 1 {
+		t.Fatalf("MalformedNALUs = %d, want 1", stats.MalformedNALUs)
+	}
+}
+
 func TestBroadcastPath(t *testing.T) {
 	if got := BroadcastPath("/devices/", "/camera-1/", models.StreamQualityHigh); got != "devices/camera-1/live.hang" {
 		t.Fatalf("BroadcastPath() high = %q", got)
