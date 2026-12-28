@@ -16,8 +16,8 @@ import (
 	"github.com/kerberos-io/agent/machinery/src/cloud/livemoq"
 	"github.com/kerberos-io/agent/machinery/src/models"
 	"github.com/kerberos-io/agent/machinery/src/packets"
-	"moq.dev/moq"
 	log "github.com/sirupsen/logrus"
+	"moq.dev/moq"
 )
 
 const (
@@ -339,6 +339,9 @@ func publishLiveStreamMoQ(ctx context.Context, config liveMoQConfig) error {
 	deduplicator := livemoq.KeyframeDeduplicator{}
 	var lastSlowWriteWarning time.Time
 	var lastDuplicateKeyframeWarning time.Time
+	var lastMalformedNALUWarning time.Time
+	var lastFrameWriteDropWarning time.Time
+	var lastNormalizeErrorWarning time.Time
 	for {
 		select {
 		case err := <-sessionClosed:
@@ -390,7 +393,37 @@ func publishLiveStreamMoQ(ctx context.Context, config liveMoQConfig) error {
 		}
 		payload, normalizationStats, err := livemoq.NormalizeH264AccessUnitWithStats(packet.Data)
 		if err != nil {
-			return fmt.Errorf("normalize H.264 access unit: %w", err)
+			// A frame whose Annex B bitstream cannot be parsed (e.g. garbage at a
+			// looped source's splice) must not tear down the publisher any more than
+			// a frame the relay rejects below. Drop it and resync at the next
+			// keyframe; the context cancel at the top of the loop handles shutdown.
+			gate.Reset()
+			deduplicator.Reset()
+			if time.Since(lastNormalizeErrorWarning) >= moQWriteWarningInterval {
+				config.logEntry("access_unit_parse_failed").WithError(err).WithFields(log.Fields{
+					"keyframe":     packet.IsKeyFrame,
+					"timestamp_ms": packet.Time,
+				}).Warn("Could not parse an H.264 access unit; dropping it and resyncing at the next keyframe")
+
+				lastNormalizeErrorWarning = time.Now()
+			}
+			continue
+		}
+		if normalizationStats.MalformedNALUs > 0 && time.Since(lastMalformedNALUWarning) >= moQWriteWarningInterval {
+			config.logEntry("malformed_nalu_dropped").WithFields(log.Fields{
+				"malformed_nalu_count": normalizationStats.MalformedNALUs,
+				"timestamp_ms":         packet.Time,
+			}).Warn("Dropped malformed NAL units (forbidden zero bit set) from MoQ access unit")
+
+			lastMalformedNALUWarning = time.Now()
+		}
+		// If normalization dropped the whole access unit (e.g. a wholly malformed
+		// splice frame from a looped source), there is nothing to publish. Skip it
+		// and resync at the next keyframe rather than writing an empty frame.
+		if len(payload) == 0 {
+			gate.Reset()
+			deduplicator.Reset()
+			continue
 		}
 		if normalizationStats.DuplicateIDRNALUs > 0 && time.Since(lastDuplicateKeyframeWarning) >= moQWriteWarningInterval {
 			config.logEntry("duplicate_idr_removed").WithFields(log.Fields{
@@ -418,7 +451,30 @@ func publishLiveStreamMoQ(ctx context.Context, config liveMoQConfig) error {
 		err = stream.WriteFrame(frame)
 		writeWatchdog.End()
 		if err != nil {
-			return fmt.Errorf("write H.264 access unit: %w", err)
+			// A frame the codec rejects (e.g. a malformed access unit at a looped
+			// source's splice that slipped past normalization) must not tear down
+			// the whole publisher. If the relay session is still open, drop this
+			// frame and resync at the next keyframe; only a closed session or a
+			// cancelled context is a genuine reconnect condition.
+			select {
+			case sessionErr := <-sessionClosed:
+				return fmt.Errorf("relay session closed: %w", sessionErr)
+			default:
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			gate.Reset()
+			deduplicator.Reset()
+			if time.Since(lastFrameWriteDropWarning) >= moQWriteWarningInterval {
+				config.logEntry("frame_write_dropped").WithError(err).WithFields(log.Fields{
+					"keyframe":     packet.IsKeyFrame,
+					"timestamp_ms": packet.Time,
+				}).Warn("Relay rejected a frame; dropping it and resyncing at the next keyframe")
+
+				lastFrameWriteDropWarning = time.Now()
+			}
+			continue
 		}
 		writeDuration := time.Since(writeStartedAt)
 		if config.communication != nil {
