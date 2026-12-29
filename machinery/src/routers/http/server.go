@@ -21,7 +21,6 @@ import (
 	"github.com/kerberos-io/agent/machinery/src/encryption"
 	"github.com/kerberos-io/agent/machinery/src/models"
 	"github.com/kerberos-io/agent/machinery/src/utils"
-	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 )
 
@@ -134,7 +133,7 @@ func swaggerEnabled() bool {
 // AGENT_ENABLE_SWAGGER=false.
 func registerSwagger(r *gin.Engine) {
 	if swaggerEnabled() {
-		r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+		r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles()))
 	}
 }
 
