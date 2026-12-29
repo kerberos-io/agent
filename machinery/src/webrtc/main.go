@@ -1094,7 +1094,13 @@ func processAudioPacket(pkt packets.Packet, state *streamState, audioBroadcaster
 	sample := pionMedia.Sample{Data: audioData, PacketTimestamp: sampleTimestamp(pkt)}
 
 	if state.lastAudioSample != nil {
-		state.lastAudioSample.Duration = sampleDuration(pkt, state.lastAudioSample.PacketTimestamp, 20*time.Millisecond)
+		if pkt.Codec == "AAC" {
+			// The transcoder can hold audio back and return it with a later
+			// packet, so only the audio itself tells how long it lasts.
+			state.lastAudioSample.Duration = pcmuDuration(state.lastAudioSample.Data)
+		} else {
+			state.lastAudioSample.Duration = sampleDuration(pkt, state.lastAudioSample.PacketTimestamp, 20*time.Millisecond)
+		}
 		state.audioSamplesSent++
 		if state.audioSamplesSent <= 5 || state.audioSamplesSent%100 == 0 {
 			log.WithFields(log.Fields{
@@ -1111,6 +1117,11 @@ func processAudioPacket(pkt packets.Packet, state *streamState, audioBroadcaster
 	}
 
 	state.lastAudioSample = &sample
+}
+
+// pcmuDuration is how long G.711 audio lasts: 8000 samples of one byte a second.
+func pcmuDuration(data []byte) time.Duration {
+	return time.Duration(len(data)) * time.Second / 8000
 }
 
 func shouldDropPacketForLatency(pkt packets.Packet) bool {
@@ -1140,23 +1151,9 @@ func WriteToTrack(livestreamCursor *packets.QueueCursor, configuration *models.C
 		return
 	}
 
-	// Create AAC transcoder if needed (AAC → G.711 µ-law).
-	var aacTranscoder *AACTranscoder
-	if codecs.hasAAC && audioBroadcaster != nil {
-		log.WithFields(log.Fields{
-			"component":  "webrtc",
-			"event":      "aac_transcoder_starting",
-			"peer_count": audioBroadcaster.PeerCount(),
-		}).Info("Starting AAC transcoder")
-		t, err := NewAACTranscoder()
-		if err != nil {
-			log.Error("webrtc.main.WriteToTrack(): failed to create AAC transcoder: " + err.Error())
-		} else {
-			aacTranscoder = t
-			log.Info("webrtc.main.WriteToTrack(): AAC transcoder created successfully")
-			defer aacTranscoder.Close()
-		}
-	}
+	// AAC becomes G.711 µ-law for WebRTC, only while someone listens.
+	aac := &aacOnDemand{start: NewAACTranscoder}
+	defer aac.close()
 
 	if config.Capture.TranscodingWebRTC == "true" {
 		log.Info("webrtc.main.WriteToTrack(): transcoding config enabled")
@@ -1254,7 +1251,14 @@ func WriteToTrack(livestreamCursor *packets.QueueCursor, configuration *models.C
 		if pkt.IsVideo {
 			processVideoPacket(pkt, state, videoBroadcaster, config)
 		} else if pkt.IsAudio {
-			processAudioPacket(pkt, state, audioBroadcaster, aacTranscoder)
+			var transcoder *AACTranscoder
+			if pkt.Codec == "AAC" && audioBroadcaster != nil {
+				if transcoder = aac.get(audioBroadcaster.PeerCount(), time.Now()); transcoder == nil {
+					state.lastAudioSample = nil
+					continue
+				}
+			}
+			processAudioPacket(pkt, state, audioBroadcaster, transcoder)
 		}
 	}
 }

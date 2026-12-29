@@ -1,6 +1,7 @@
 package computervision
 
 import (
+	"image"
 	"math"
 	"reflect"
 	"testing"
@@ -89,7 +90,20 @@ func TestBuildRegionPolygonWithTooFewPointsMatchesNothing(t *testing.T) {
 // cols x rows frame.
 func motionMask(region *models.Region, cols, rows, baseWidth, baseHeight int) ([][]int, [][]map[string]int) {
 	polyObjects, regionPolygons := buildMotionRegions(region, cols, rows, baseWidth, baseHeight)
-	mask, _ := buildRegionMask(polyObjects, cols, rows)
+	spansPerRegion, total := buildRegionMask(polyObjects, cols, rows)
+	mask := make([][]int, len(spansPerRegion))
+	listed := 0
+	for i, spans := range spansPerRegion {
+		for _, span := range spans {
+			for pixel := span.start; pixel < span.end; pixel++ {
+				mask[i] = append(mask[i], pixel)
+			}
+		}
+		listed += len(mask[i])
+	}
+	if listed != total {
+		panic("region mask total does not match its spans")
+	}
 	return mask, regionPolygons
 }
 
@@ -184,5 +198,45 @@ func TestNormalizedRegionMaskIsResolutionIndependent(t *testing.T) {
 		if got := polygons[0][2]; got["x"] != int(0.875*float64(cols)) || got["y"] != int(0.75*float64(rows)) {
 			t.Errorf("%dx%d: event polygon point = %v, want image pixels", cols, rows, got)
 		}
+	}
+}
+
+func TestRegionMaskMatchesThePolygonPixelByPixel(t *testing.T) {
+	const cols, rows = 100, 60
+	region := &models.Region{Polygon: []models.Polygon{
+		// A U shape has two spans on its lower rows; the full frame has spans
+		// that end where the next row starts.
+		{ID: "0", Coordinates: coordinates([2]float64{5, 5}, [2]float64{95, 5}, [2]float64{95, 55}, [2]float64{70, 55}, [2]float64{70, 20}, [2]float64{30, 20}, [2]float64{30, 55}, [2]float64{5, 55})},
+		{ID: "1", Coordinates: coordinates([2]float64{-1, -1}, [2]float64{101, -1}, [2]float64{101, 61}, [2]float64{-1, 61})},
+	}}
+	polygons, _ := buildMotionRegions(region, cols, rows, 0, 0)
+	mask, _ := motionMask(region, cols, rows, 0, 0)
+	for i, polygon := range polygons {
+		var want []int
+		for pixel := 0; pixel < cols*rows; pixel++ {
+			if polygon.Contains(geo.NewPoint(float64(pixel%cols), float64(pixel/cols))) {
+				want = append(want, pixel)
+			}
+		}
+		if len(want) == 0 || !reflect.DeepEqual(mask[i], want) {
+			t.Errorf("region %d: mask has %d pixels, want %d", i, len(mask[i]), len(want))
+		}
+	}
+	if len(mask[1]) != cols*rows {
+		t.Errorf("full-frame region covers %d pixels, want %d", len(mask[1]), cols*rows)
+	}
+}
+
+func TestAbsDiffCountsOnlyPixelsInsideTheSpans(t *testing.T) {
+	const cols, rows = 10, 4
+	before, after := image.NewGray(image.Rect(0, 0, cols, rows)), image.NewGray(image.Rect(0, 0, cols, rows))
+	for i := range after.Pix {
+		after.Pix[i] = 200
+	}
+	spans := []pixelSpan{{start: 12, end: 15}, {start: 27, end: 30}}
+	changes, rectangle, _ := AbsDiffBitwiseAndThreshold(before, before, after, 60, spans)
+	want := models.MotionRectangle{X: 2, Y: 1, Width: 7, Height: 1}
+	if changes != 6 || rectangle != want {
+		t.Errorf("got %d changes in %+v, want 6 in %+v", changes, rectangle, want)
 	}
 }

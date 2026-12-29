@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	log "github.com/sirupsen/logrus"
 )
@@ -27,10 +26,9 @@ func AACTranscodingAvailable() bool {
 
 // AACTranscoder uses an ffmpeg subprocess to convert ADTS AAC to raw PCMU.
 type AACTranscoder struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	stdout    io.ReadCloser
-	stderrBuf bytes.Buffer
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
 
 	mu        sync.Mutex
 	outMu     sync.Mutex
@@ -53,6 +51,10 @@ func NewAACTranscoder() (*AACTranscoder, error) {
 		"-loglevel", "error",
 		"-fflags", "+nobuffer",
 		"-flags", "low_delay",
+		// ADTS headers describe the audio. Without these ffmpeg collects more
+		// than a second of it first, and stays that far behind the video.
+		"-probesize", "32",
+		"-analyzeduration", "0",
 		"-f", "aac",
 		"-i", "pipe:0",
 		"-vn",
@@ -82,9 +84,6 @@ func NewAACTranscoder() (*AACTranscoder, error) {
 		stdin:  stdin,
 		stdout: stdout,
 	}
-	if stderrBuf, ok := cmd.Stderr.(*bytes.Buffer); ok {
-		t.stderrBuf = *stderrBuf
-	}
 
 	go func() {
 		buf := make([]byte, 4096)
@@ -112,7 +111,8 @@ func NewAACTranscoder() (*AACTranscoder, error) {
 	return t, nil
 }
 
-// Transcode writes ADTS AAC to ffmpeg and returns any PCMU bytes produced.
+// Transcode writes ADTS AAC to ffmpeg and returns the PCMU bytes it has
+// produced so far, which can belong to earlier packets.
 func (t *AACTranscoder) Transcode(adtsData []byte) ([]byte, error) {
 	if t == nil || len(adtsData) == 0 {
 		return nil, nil
@@ -132,24 +132,10 @@ func (t *AACTranscoder) Transcode(adtsData []byte) ([]byte, error) {
 		log.Debug("webrtc.aac_transcoder: wrote AAC bytes to ffmpeg, input=" + strconv.Itoa(len(adtsData)))
 	}
 
-	deadline := time.Now().Add(75 * time.Millisecond)
-	for {
-		data := t.readAvailable()
-		if len(data) > 0 {
-			log.Debug("webrtc.aac_transcoder: returning PCMU bytes=" + strconv.Itoa(len(data)))
-			return data, nil
-		}
-
-		if time.Now().After(deadline) {
-			if stderr := t.stderrString(); stderr != "" {
-				log.Warn("webrtc.aac_transcoder: no output before deadline, ffmpeg stderr: " + stderr)
-			} else {
-				log.Debug("webrtc.aac_transcoder: no PCMU output before deadline")
-			}
-			return nil, nil
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	// Do not wait for ffmpeg: the caller also forwards the video, and on a busy
+	// device the wait makes the live view fall behind. What is not ready yet
+	// comes with the next packet.
+	return t.readAvailable(), nil
 }
 
 func (t *AACTranscoder) readAvailable() []byte {
@@ -173,7 +159,7 @@ func (t *AACTranscoder) stderrString() string {
 	if stderrBuf, ok := t.cmd.Stderr.(*bytes.Buffer); ok {
 		return strings.TrimSpace(stderrBuf.String())
 	}
-	return strings.TrimSpace(t.stderrBuf.String())
+	return ""
 }
 
 // Close stops the ffmpeg subprocess.
@@ -196,7 +182,7 @@ func (t *AACTranscoder) Close() {
 
 		if t.cmd != nil {
 			_ = t.cmd.Process.Kill()
-			_, _ = t.cmd.Process.Wait()
+			_ = t.cmd.Wait() // also ends the copy of stderr read below
 			if stderr := t.stderrString(); stderr != "" {
 				log.Info("webrtc.aac_transcoder: ffmpeg stderr on close: " + stderr)
 			}

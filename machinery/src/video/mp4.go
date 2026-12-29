@@ -52,7 +52,6 @@ type MP4 struct {
 	FileName                string
 	width                   int
 	height                  int
-	Segments                []*mp4ff.MediaSegment // List of media segments
 	Segment                 *mp4ff.MediaSegment
 	MultiTrackFragment      *mp4ff.Fragment
 	TrackIDs                []uint32
@@ -575,7 +574,8 @@ func (mp4 *MP4) commitSampleToTrack(trackID uint32, isKeyframe bool, data []byte
 				if err != nil {
 					log.Error("mp4.AddSampleToTrack(): error encoding segment: " + err.Error())
 				}
-				mp4.Segments = append(mp4.Segments, mp4.Segment)
+				// The segment is in the file now. Do not keep a reference to it, or
+				// the whole recording stays in memory until it is closed.
 			}
 
 			mp4.Start = true

@@ -457,24 +457,10 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 					encrypted := false
 					// Check if we need to encrypt the recording.
 					if config.Encryption != nil && config.Encryption.Enabled == "true" && config.Encryption.Recordings == "true" && config.Encryption.SymmetricKey != "" {
-						// reopen file into memory 'fullName'
-						contents, err := os.ReadFile(fullName)
-						if err == nil {
-							// encrypt
-							encryptedContents, err := encryption.EncryptRecording(contents, config.Encryption.SymmetricKey)
-							if err == nil {
-								// write back to file
-								err := os.WriteFile(fullName, []byte(encryptedContents), 0644)
-								if err != nil {
-									log.Error("capture.main.HandleRecordStream(continuous): error writing file: " + err.Error())
-								} else {
-									encrypted = true
-								}
-							} else {
-								log.Error("capture.main.HandleRecordStream(continuous): error encrypting file: " + err.Error())
-							}
+						if err := encryption.EncryptRecordingFile(fullName, config.Encryption.SymmetricKey); err != nil {
+							log.Error("capture.main.HandleRecordStream(continuous): error encrypting file: " + err.Error())
 						} else {
-							log.Error("capture.main.HandleRecordStream(continuous): error reading file: " + err.Error())
+							encrypted = true
 						}
 					}
 
@@ -585,24 +571,10 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 					encrypted := false
 					// Check if we need to encrypt the recording.
 					if config.Encryption != nil && config.Encryption.Enabled == "true" && config.Encryption.Recordings == "true" && config.Encryption.SymmetricKey != "" {
-						// reopen file into memory 'fullName'
-						contents, err := os.ReadFile(fullName)
-						if err == nil {
-							// encrypt
-							encryptedContents, err := encryption.EncryptRecording(contents, config.Encryption.SymmetricKey)
-							if err == nil {
-								// write back to file
-								err := os.WriteFile(fullName, []byte(encryptedContents), 0644)
-								if err != nil {
-									log.Error("capture.main.HandleRecordStream(motiondetection): error writing file: " + err.Error())
-								} else {
-									encrypted = true
-								}
-							} else {
-								log.Error("capture.main.HandleRecordStream(motiondetection): error encrypting file: " + err.Error())
-							}
+						if err := encryption.EncryptRecordingFile(fullName, config.Encryption.SymmetricKey); err != nil {
+							log.Error("capture.main.HandleRecordStream(motiondetection): error encrypting file: " + err.Error())
 						} else {
-							log.Error("capture.main.HandleRecordStream(motiondetection): error reading file: " + err.Error())
+							encrypted = true
 						}
 					}
 
@@ -847,24 +819,10 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 				encrypted := false
 				// Check if we need to encrypt the recording.
 				if config.Encryption != nil && config.Encryption.Enabled == "true" && config.Encryption.Recordings == "true" && config.Encryption.SymmetricKey != "" {
-					// reopen file into memory 'fullName'
-					contents, err := os.ReadFile(fullName)
-					if err == nil {
-						// encrypt
-						encryptedContents, err := encryption.EncryptRecording(contents, config.Encryption.SymmetricKey)
-						if err == nil {
-							// write back to file
-							err := os.WriteFile(fullName, []byte(encryptedContents), 0644)
-							if err != nil {
-								log.Error("capture.main.HandleRecordStream(motiondetection): error writing file: " + err.Error())
-							} else {
-								encrypted = true
-							}
-						} else {
-							log.Error("capture.main.HandleRecordStream(motiondetection): error encrypting file: " + err.Error())
-						}
+					if err := encryption.EncryptRecordingFile(fullName, config.Encryption.SymmetricKey); err != nil {
+						log.Error("capture.main.HandleRecordStream(motiondetection): error encrypting file: " + err.Error())
 					} else {
-						log.Error("capture.main.HandleRecordStream(motiondetection): error reading file: " + err.Error())
+						encrypted = true
 					}
 				}
 

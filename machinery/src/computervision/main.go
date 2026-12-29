@@ -67,25 +67,39 @@ func buildMotionRegions(region *models.Region, cols, rows, baseWidth, baseHeight
 	return polyObjects, regionPolygons
 }
 
-// buildRegionMask lists, per region, the pixel indexes (y*cols+x) of a
-// cols x rows frame that fall inside that region. Motion is evaluated
+// pixelSpan is a run of adjacent pixels on one row: the pixel indexes
+// (y*cols+x) from start up to, but not including, end.
+type pixelSpan struct {
+	start, end int
+}
+
+// buildRegionMask lists, per region, the pixels of a cols x rows frame that
+// fall inside that region, in frame order, and returns how many there are. The
+// pixels are kept as spans: a list of every index takes 16 MB for a region that
+// covers a 1080p frame. Motion is evaluated
 // independently per region: pixels are NOT shared between regions, so the
 // threshold must be exceeded within a single region to trigger.
-func buildRegionMask(polyObjects []geo.Polygon, cols, rows int) ([][]int, int) {
-	coordinatesPerRegion := make([][]int, len(polyObjects))
+func buildRegionMask(polyObjects []geo.Polygon, cols, rows int) ([][]pixelSpan, int) {
+	spansPerRegion := make([][]pixelSpan, len(polyObjects))
 	total := 0
 	for y := 0; y < rows; y++ {
 		for x := 0; x < cols; x++ {
 			point := geo.NewPoint(float64(x), float64(y))
 			for idx, poly := range polyObjects {
 				if poly.Contains(point) {
-					coordinatesPerRegion[idx] = append(coordinatesPerRegion[idx], y*cols+x)
+					pixel := y*cols + x
 					total++
+					spans := spansPerRegion[idx]
+					if x > 0 && len(spans) > 0 && spans[len(spans)-1].end == pixel {
+						spans[len(spans)-1].end++
+					} else {
+						spansPerRegion[idx] = append(spans, pixelSpan{start: pixel, end: pixel + 1})
+					}
 				}
 			}
 		}
 	}
-	return coordinatesPerRegion, total
+	return spansPerRegion, total
 }
 
 func ProcessMotion(motionCursor *packets.QueueCursor, configuration *models.Configuration, communication *models.Communication, mqttClient mqtt.Client, rtspClient capture.RTSPClient) {
@@ -162,10 +176,10 @@ func ProcessMotion(motionCursor *packets.QueueCursor, configuration *models.Conf
 		polyObjects, regionPolygons := buildMotionRegions(config.Region, imageCols, imageRows,
 			config.Capture.IPCamera.BaseWidth, config.Capture.IPCamera.BaseHeight)
 
-		var coordinatesPerRegion [][]int
+		var spansPerRegion [][]pixelSpan
 		totalCoordinates := 0
 		if img != nil {
-			coordinatesPerRegion, totalCoordinates = buildRegionMask(polyObjects, imageCols, imageRows)
+			spansPerRegion, totalCoordinates = buildRegionMask(polyObjects, imageCols, imageRows)
 		}
 
 		// If no region is set, we'll skip the motion detection
@@ -194,7 +208,7 @@ func ProcessMotion(motionCursor *packets.QueueCursor, configuration *models.Conf
 				if detectMotion {
 
 					// Remember additional information about the result of findmotion
-					isPixelChangeThresholdReached, changesToReturn, motionRectangle, motionRectangles = FindMotion(imageArray, coordinatesPerRegion, pixelThreshold)
+					isPixelChangeThresholdReached, changesToReturn, motionRectangle, motionRectangles = FindMotion(imageArray, spansPerRegion, pixelThreshold)
 					if isPixelChangeThresholdReached {
 
 						motion.Publish(mqttClient, configuration, motion.Event{
@@ -251,7 +265,7 @@ func ProcessMotion(motionCursor *packets.QueueCursor, configuration *models.Conf
 	log.Debug("computervision.main.ProcessMotion(): stop the motion detection.")
 }
 
-func FindMotion(imageArray [3]*image.Gray, coordinatesPerRegion [][]int, pixelChangeThreshold int) (thresholdReached bool, changesDetected int, motionRectangle models.MotionRectangle, motionRectangles []models.MotionRectangle) {
+func FindMotion(imageArray [3]*image.Gray, spansPerRegion [][]pixelSpan, pixelChangeThreshold int) (thresholdReached bool, changesDetected int, motionRectangle models.MotionRectangle, motionRectangles []models.MotionRectangle) {
 	image1 := imageArray[0]
 	image2 := imageArray[1]
 	image3 := imageArray[2]
@@ -265,11 +279,11 @@ func FindMotion(imageArray [3]*image.Gray, coordinatesPerRegion [][]int, pixelCh
 	var overall models.MotionRectangle
 	haveOverall := false
 	totalChanges := 0
-	for _, coordinatesToCheck := range coordinatesPerRegion {
-		if len(coordinatesToCheck) == 0 {
+	for _, spansToCheck := range spansPerRegion {
+		if len(spansToCheck) == 0 {
 			continue
 		}
-		changes, rect, rects := AbsDiffBitwiseAndThreshold(image1, image2, image3, threshold, coordinatesToCheck)
+		changes, rect, rects := AbsDiffBitwiseAndThreshold(image1, image2, image3, threshold, spansToCheck)
 		totalChanges += changes
 		if changes > pixelChangeThreshold {
 			thresholdReached = true
@@ -314,19 +328,20 @@ func unionMotionRectangle(a, b models.MotionRectangle) models.MotionRectangle {
 	}
 }
 
-func AbsDiffBitwiseAndThreshold(img1 *image.Gray, img2 *image.Gray, img3 *image.Gray, threshold int, coordinatesToCheck []int) (int, models.MotionRectangle, []models.MotionRectangle) {
+func AbsDiffBitwiseAndThreshold(img1 *image.Gray, img2 *image.Gray, img3 *image.Gray, threshold int, spansToCheck []pixelSpan) (int, models.MotionRectangle, []models.MotionRectangle) {
 	changes := 0
 	cols := img1.Bounds().Dx()
 	rows := img1.Bounds().Dy()
 	var pixelList [][]int
-	for i := 0; i < len(coordinatesToCheck); i++ {
-		pixel := coordinatesToCheck[i]
-		diff := int(img3.Pix[pixel]) - int(img1.Pix[pixel])
-		diff2 := int(img3.Pix[pixel]) - int(img2.Pix[pixel])
-		if (diff > threshold || diff < -threshold) && (diff2 > threshold || diff2 < -threshold) {
-			changes++
-			// Store the pixel coordinates where the change is detected
-			pixelList = append(pixelList, []int{pixel % cols, pixel / cols})
+	for _, span := range spansToCheck {
+		for pixel := span.start; pixel < span.end; pixel++ {
+			diff := int(img3.Pix[pixel]) - int(img1.Pix[pixel])
+			diff2 := int(img3.Pix[pixel]) - int(img2.Pix[pixel])
+			if (diff > threshold || diff < -threshold) && (diff2 > threshold || diff2 < -threshold) {
+				changes++
+				// Store the pixel coordinates where the change is detected
+				pixelList = append(pixelList, []int{pixel % cols, pixel / cols})
+			}
 		}
 	}
 
