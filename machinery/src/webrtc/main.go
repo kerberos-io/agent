@@ -1140,23 +1140,9 @@ func WriteToTrack(livestreamCursor *packets.QueueCursor, configuration *models.C
 		return
 	}
 
-	// Create AAC transcoder if needed (AAC → G.711 µ-law).
-	var aacTranscoder *AACTranscoder
-	if codecs.hasAAC && audioBroadcaster != nil {
-		log.WithFields(log.Fields{
-			"component":  "webrtc",
-			"event":      "aac_transcoder_starting",
-			"peer_count": audioBroadcaster.PeerCount(),
-		}).Info("Starting AAC transcoder")
-		t, err := NewAACTranscoder()
-		if err != nil {
-			log.Error("webrtc.main.WriteToTrack(): failed to create AAC transcoder: " + err.Error())
-		} else {
-			aacTranscoder = t
-			log.Info("webrtc.main.WriteToTrack(): AAC transcoder created successfully")
-			defer aacTranscoder.Close()
-		}
-	}
+	// AAC becomes G.711 µ-law for WebRTC, only while someone listens.
+	aac := &aacOnDemand{start: NewAACTranscoder}
+	defer aac.close()
 
 	if config.Capture.TranscodingWebRTC == "true" {
 		log.Info("webrtc.main.WriteToTrack(): transcoding config enabled")
@@ -1254,7 +1240,14 @@ func WriteToTrack(livestreamCursor *packets.QueueCursor, configuration *models.C
 		if pkt.IsVideo {
 			processVideoPacket(pkt, state, videoBroadcaster, config)
 		} else if pkt.IsAudio {
-			processAudioPacket(pkt, state, audioBroadcaster, aacTranscoder)
+			var transcoder *AACTranscoder
+			if pkt.Codec == "AAC" && audioBroadcaster != nil {
+				if transcoder = aac.get(audioBroadcaster.PeerCount(), time.Now()); transcoder == nil {
+					state.lastAudioSample = nil
+					continue
+				}
+			}
+			processAudioPacket(pkt, state, audioBroadcaster, transcoder)
 		}
 	}
 }

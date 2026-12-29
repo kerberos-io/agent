@@ -9,6 +9,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"io"
+	"os"
 	"strconv"
 	"sync"
 )
@@ -32,6 +34,7 @@ const (
 	recordingSaltSize       = 16
 	recordingNonceSize      = 12
 	recordingHeaderSize     = len(recordingMagic) + 4 + recordingSaltSize + recordingNonceSize
+	recordingTagSize        = 16
 	recordingKeySize        = 32
 	recordingIterations     = 600_000
 	recordingMaxIterations  = 10_000_000
@@ -91,6 +94,38 @@ func recordingKey(password string, salt []byte, iterations int) ([]byte, error) 
 
 // EncryptRecording encrypts a recording with a key derived from password.
 func EncryptRecording(content []byte, password string) ([]byte, error) {
+	out := make([]byte, recordingHeaderSize+len(content), recordingHeaderSize+len(content)+recordingTagSize)
+	copy(out[recordingHeaderSize:], content)
+	return sealRecording(out, password)
+}
+
+// EncryptRecordingFile encrypts the recording at path. It reads the file into
+// the buffer that is written back, so the recording is in memory only once.
+func EncryptRecordingFile(path string, password string) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	size := int(info.Size())
+	out := make([]byte, recordingHeaderSize+size, recordingHeaderSize+size+recordingTagSize)
+	if _, err := io.ReadFull(file, out[recordingHeaderSize:]); err != nil {
+		return err
+	}
+	out, err = sealRecording(out, password)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, out, 0644)
+}
+
+// sealRecording encrypts, in place, the recording that follows the room for
+// the header in out.
+func sealRecording(out []byte, password string) ([]byte, error) {
 	if password == "" {
 		return nil, errors.New("empty encryption key")
 	}
@@ -107,16 +142,16 @@ func EncryptRecording(content []byte, password string) ([]byte, error) {
 		return nil, err
 	}
 
-	out := make([]byte, recordingHeaderSize, recordingHeaderSize+len(content)+gcm.Overhead())
-	copy(out, recordingMagic)
-	binary.BigEndian.PutUint32(out[len(recordingMagic):], uint32(recordingIterations))
-	copy(out[len(recordingMagic)+4:], salt)
-	nonce := out[len(recordingMagic)+4+recordingSaltSize : recordingHeaderSize]
+	header, content := out[:recordingHeaderSize], out[recordingHeaderSize:]
+	copy(header, recordingMagic)
+	binary.BigEndian.PutUint32(header[len(recordingMagic):], uint32(recordingIterations))
+	copy(header[len(recordingMagic)+4:], salt)
+	nonce := header[len(recordingMagic)+4+recordingSaltSize:]
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	header := out[:recordingHeaderSize]
-	return gcm.Seal(out, nonce, content, header), nil
+	sealed := gcm.Seal(content[:0], nonce, content, header)
+	return append(header, sealed...), nil
 }
 
 // DecryptRecording decrypts a recording written by EncryptRecording, or by
