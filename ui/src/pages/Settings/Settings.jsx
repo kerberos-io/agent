@@ -797,7 +797,7 @@ export class Settings extends React.Component {
     const moqQuality =
       config &&
       (moqQualities.find(
-        ({ value }) => value === (config.moq_quality || '').toLowerCase()
+        ({ value }) => value === (config.moq_quality || '').trim().toLowerCase()
       ) ||
         moqQualities[0]);
     const envManagedNote = (...paths) =>
@@ -1434,7 +1434,7 @@ export class Settings extends React.Component {
                             this.onUpdateDropdown(
                               '',
                               'moq_quality',
-                              value[0] === 'both' ? '' : value[0],
+                              value[0],
                               config
                             )
                           }
