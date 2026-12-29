@@ -32,6 +32,7 @@ func TestSwaggerFollowsTheEnvironment(t *testing.T) {
 }
 
 func TestSwaggerServesItsFiles(t *testing.T) {
+	t.Setenv("AGENT_ENABLE_SWAGGER", "true")
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	registerSwagger(router)

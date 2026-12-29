@@ -1094,7 +1094,13 @@ func processAudioPacket(pkt packets.Packet, state *streamState, audioBroadcaster
 	sample := pionMedia.Sample{Data: audioData, PacketTimestamp: sampleTimestamp(pkt)}
 
 	if state.lastAudioSample != nil {
-		state.lastAudioSample.Duration = sampleDuration(pkt, state.lastAudioSample.PacketTimestamp, 20*time.Millisecond)
+		if pkt.Codec == "AAC" {
+			// The transcoder can hold audio back and return it with a later
+			// packet, so only the audio itself tells how long it lasts.
+			state.lastAudioSample.Duration = pcmuDuration(state.lastAudioSample.Data)
+		} else {
+			state.lastAudioSample.Duration = sampleDuration(pkt, state.lastAudioSample.PacketTimestamp, 20*time.Millisecond)
+		}
 		state.audioSamplesSent++
 		if state.audioSamplesSent <= 5 || state.audioSamplesSent%100 == 0 {
 			log.WithFields(log.Fields{
@@ -1111,6 +1117,11 @@ func processAudioPacket(pkt packets.Packet, state *streamState, audioBroadcaster
 	}
 
 	state.lastAudioSample = &sample
+}
+
+// pcmuDuration is how long G.711 audio lasts: 8000 samples of one byte a second.
+func pcmuDuration(data []byte) time.Duration {
+	return time.Duration(len(data)) * time.Second / 8000
 }
 
 func shouldDropPacketForLatency(pkt packets.Packet) bool {
