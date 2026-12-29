@@ -103,7 +103,16 @@ export class Settings extends React.Component {
     this.tags = {
       general: ['timezone', 'generic', 'general'],
       mqtt: ['mqtt', 'message broker', 'events', 'broker'],
-      'stun-turn': ['webrtc', 'stun', 'turn', 'livestreaming'],
+      streaming: [
+        'streaming',
+        'webrtc',
+        'stun',
+        'turn',
+        'moq',
+        'media over quic',
+        'relay',
+        'livestreaming',
+      ],
       'kerberos-hub': [
         'kerberos hub',
         'dashboard',
@@ -259,6 +268,17 @@ export class Settings extends React.Component {
       },
       ...object.slice(index + 1),
     ]);
+  }
+
+  // A setting that an environment variable sets again on every start: a change
+  // made here would be lost.
+  isEnvManaged(path) {
+    const { config } = this.props;
+    const managed = config && config.env_managed;
+    return (
+      !!managed &&
+      (managed.all === true || (managed.paths || []).includes(path))
+    );
   }
 
   getVisibleSections(props = this.props, state = this.state) {
@@ -768,6 +788,23 @@ export class Settings extends React.Component {
     const { config: c, t, images } = this.props;
     const { config } = c;
 
+    const moqAvailable = c.moq_available !== false;
+    const moqQualities = [
+      { label: t('settings.streaming.moq_quality_both'), value: 'both' },
+      { label: t('settings.streaming.moq_quality_high'), value: 'high' },
+      { label: t('settings.streaming.moq_quality_low'), value: 'low' },
+    ];
+    const moqQuality =
+      config &&
+      (moqQualities.find(
+        ({ value }) => value === (config.moq_quality || '').toLowerCase()
+      ) ||
+        moqQualities[0]);
+    const envManagedNote = (...paths) =>
+      paths.some((path) => this.isEnvManaged(path)) && (
+        <InfoBar type="info" message={t('settings.streaming.env_managed')} />
+      );
+
     const snapshotBase64 = 'data:image/png;base64,';
     const {
       showOverviewSection,
@@ -1256,10 +1293,18 @@ export class Settings extends React.Component {
                 </BlockHeader>
                 <BlockBody>
                   <p>{t('settings.streaming.description_stun_turn')}</p>
+                  {envManagedNote(
+                    'stunuri',
+                    'turnuri',
+                    'turn_username',
+                    'turn_password',
+                    'turn_force'
+                  )}
                   <Input
                     noPadding
                     label={t('settings.streaming.stun_server')}
                     value={config.stunuri}
+                    disabled={this.isEnvManaged('stunuri')}
                     onChange={(value) =>
                       this.onUpdateField('', 'stunuri', value, config)
                     }
@@ -1268,6 +1313,7 @@ export class Settings extends React.Component {
                     noPadding
                     label={t('settings.streaming.turn_server')}
                     value={config.turnuri}
+                    disabled={this.isEnvManaged('turnuri')}
                     onChange={(value) =>
                       this.onUpdateField('', 'turnuri', value, config)
                     }
@@ -1276,6 +1322,7 @@ export class Settings extends React.Component {
                     noPadding
                     label={t('settings.streaming.turn_username')}
                     value={config.turn_username}
+                    disabled={this.isEnvManaged('turn_username')}
                     onChange={(value) =>
                       this.onUpdateField('', 'turn_username', value, config)
                     }
@@ -1284,15 +1331,22 @@ export class Settings extends React.Component {
                     noPadding
                     label={t('settings.streaming.turn_password')}
                     value={config.turn_password}
+                    disabled={this.isEnvManaged('turn_password')}
                     onChange={(value) =>
                       this.onUpdateField('', 'turn_password', value, config)
                     }
                   />
                   <br />
-                  <div className="toggle-wrapper">
+                  <div
+                    className={`toggle-wrapper ${
+                      this.isEnvManaged('turn_force')
+                        ? 'toggle-wrapper--locked'
+                        : ''
+                    }`}
+                  >
                     <Toggle
                       on={config.turn_force === 'true'}
-                      disabled={false}
+                      disabled={this.isEnvManaged('turn_force')}
                       onClick={(event) =>
                         this.onUpdateToggle('', 'turn_force', event, config)
                       }
@@ -1302,6 +1356,92 @@ export class Settings extends React.Component {
                       <p>{t('settings.streaming.force_turn_description')}</p>
                     </div>
                   </div>
+                </BlockBody>
+                <BlockFooter>
+                  <Button
+                    label={t('buttons.save')}
+                    onClick={this.saveConfig}
+                    type="default"
+                    icon="pencil"
+                  />
+                </BlockFooter>
+              </Block>
+            )}
+
+            {/* MoQ block */}
+            {showStreamingSection && config.offline !== 'true' && (
+              <Block>
+                <BlockHeader>
+                  <h4>{t('settings.streaming.moq')}</h4>
+                </BlockHeader>
+                <BlockBody>
+                  <p>{t('settings.streaming.description_moq')}</p>
+                  {!moqAvailable && (
+                    <InfoBar
+                      type="info"
+                      message={t('settings.streaming.moq_unavailable')}
+                    />
+                  )}
+                  {envManagedNote('moq_enabled', 'moq_url', 'moq_quality')}
+                  <div
+                    className={`toggle-wrapper ${
+                      !moqAvailable || this.isEnvManaged('moq_enabled')
+                        ? 'toggle-wrapper--locked'
+                        : ''
+                    }`}
+                  >
+                    <Toggle
+                      on={config.moq_enabled === 'true'}
+                      disabled={
+                        !moqAvailable || this.isEnvManaged('moq_enabled')
+                      }
+                      onClick={(event) =>
+                        this.onUpdateToggle('', 'moq_enabled', event, config)
+                      }
+                    />
+                    <div>
+                      <span>{t('settings.streaming.moq_enabled')}</span>
+                      <p>{t('settings.streaming.moq_enabled_description')}</p>
+                    </div>
+                  </div>
+                  {config.moq_enabled === 'true' && (
+                    <>
+                      <Input
+                        noPadding
+                        label={t('settings.streaming.moq_url')}
+                        value={config.moq_url || ''}
+                        placeholder="https://relay.uug.ai/anon"
+                        disabled={this.isEnvManaged('moq_url')}
+                        onChange={(value) =>
+                          this.onUpdateField('', 'moq_url', value, config)
+                        }
+                      />
+                      {this.isEnvManaged('moq_quality') ? (
+                        <Input
+                          noPadding
+                          disabled
+                          label={t('settings.streaming.moq_quality')}
+                          value={moqQuality.label}
+                        />
+                      ) : (
+                        <Dropdown
+                          isRadio
+                          label={t('settings.streaming.moq_quality')}
+                          placeholder={t('settings.streaming.moq_quality')}
+                          items={moqQualities}
+                          selected={[moqQuality.value]}
+                          onChange={(value) =>
+                            this.onUpdateDropdown(
+                              '',
+                              'moq_quality',
+                              value[0] === 'both' ? '' : value[0],
+                              config
+                            )
+                          }
+                        />
+                      )}
+                    </>
+                  )}
                 </BlockBody>
                 <BlockFooter>
                   <Button

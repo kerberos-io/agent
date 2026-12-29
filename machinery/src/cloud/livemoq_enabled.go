@@ -36,6 +36,9 @@ const (
 	duplicateKeyframeWindow = 500 * time.Millisecond
 )
 
+// MoQAvailable tells whether this build can publish live view over MoQ.
+const MoQAvailable = true
+
 type liveMoQConfig struct {
 	relayURL      string
 	broadcast     string
@@ -120,8 +123,33 @@ func boundedMoQDuration(name string, fallback, minimum, maximum time.Duration) t
 	return value
 }
 
+// liveMoQSettings reads what to publish, and where, from the Agent
+// configuration. The AGENT_LIVE_MOQ_* variables are applied to it when the
+// configuration is loaded. No qualities means that MoQ is off.
+func liveMoQSettings(config models.Config) (relayURL string, qualities []string) {
+	relayURL = strings.TrimSpace(config.MoQURL)
+	if relayURL == "" {
+		relayURL = defaultMoQRelayURL
+	}
+	if config.MoQEnabled != "true" {
+		return relayURL, nil
+	}
+
+	// Both tiers are published by default. A quality pins the Agent to a single
+	// tier for deployments that must never publish the other one (viewers asking
+	// for the pinned-away tier then find no broadcast).
+	switch strings.ToLower(strings.TrimSpace(config.MoQQuality)) {
+	case models.StreamQualityHigh:
+		return relayURL, []string{models.StreamQualityHigh}
+	case models.StreamQualityLow:
+		return relayURL, []string{models.StreamQualityLow}
+	}
+	return relayURL, []string{models.StreamQualityHigh, models.StreamQualityLow}
+}
+
 // StartLiveStreamMoQ starts the publisher only in the dedicated MoQ build and
-// only when explicitly enabled by the deployment.
+// only when enabled in the Agent configuration. Saving the configuration
+// restarts it.
 //
 // Unlike WebRTC and HLS — where a viewer negotiates a session with the Agent and
 // can therefore ask for another quality on the fly — MoQ viewers subscribe to a
@@ -140,11 +168,11 @@ func StartLiveStreamMoQ(
 	mainQueue *packets.Queue,
 	subQueue *packets.Queue,
 ) {
-	if os.Getenv("AGENT_LIVE_MOQ_ENABLED") != "true" {
+	config := configuration.Config
+	relayURL, qualities := liveMoQSettings(config)
+	if len(qualities) == 0 {
 		return
 	}
-
-	config := configuration.Config
 	if config.Offline == "true" || config.Capture.Liveview == "false" {
 		log.WithFields(log.Fields{
 			"component": "moq",
@@ -163,21 +191,6 @@ func StartLiveStreamMoQ(
 		return
 	}
 
-	// Both tiers are published by default. AGENT_LIVE_MOQ_QUALITY pins the Agent
-	// to a single tier for deployments that must never publish the other one
-	// (viewers asking for the pinned-away tier then find no broadcast).
-	qualities := []string{models.StreamQualityHigh, models.StreamQualityLow}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("AGENT_LIVE_MOQ_QUALITY"))) {
-	case models.StreamQualityHigh:
-		qualities = []string{models.StreamQualityHigh}
-	case models.StreamQualityLow:
-		qualities = []string{models.StreamQualityLow}
-	}
-
-	relayURL := os.Getenv("AGENT_LIVE_MOQ_URL")
-	if relayURL == "" {
-		relayURL = defaultMoQRelayURL
-	}
 	broadcastPrefix := os.Getenv("AGENT_LIVE_MOQ_BROADCAST_PREFIX")
 	maxPacketAge := boundedMoQDuration("AGENT_LIVE_MOQ_MAX_PACKET_AGE", defaultMoQLivePacketAge, minMoQLivePacketAge, maxMoQLivePacketAge)
 	writeTimeout := boundedMoQDuration("AGENT_LIVE_MOQ_WRITE_TIMEOUT", defaultMoQWriteTimeout, minMoQWriteTimeout, maxMoQWriteTimeout)

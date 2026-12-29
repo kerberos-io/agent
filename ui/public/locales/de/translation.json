@@ -141,6 +141,17 @@
       "fragmentedrecordings_description_duration": "Dauer eines Fragments in Sekunden"
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "Der Agent sendet sein Livebild an ein Relay, wo Zuschauer es ansehen. Das funktioniert für viele Zuschauer und hinter einer Firewall. Nur H.264-Kameras werden unterstützt.",
+      "moq_enabled": "MoQ aktivieren",
+      "moq_enabled_description": "Das Livebild dieser Kamera an das Relay senden.",
+      "moq_url": "Relay-URL",
+      "moq_quality": "Qualität",
+      "moq_quality_both": "Hoch und niedrig",
+      "moq_quality_high": "Nur hoch",
+      "moq_quality_low": "Nur niedrig",
+      "moq_unavailable": "Dieser Agent läuft auf einem 32-Bit-System, das MoQ nicht unterstützt.",
+      "env_managed": "Einige dieser Einstellungen werden durch Umgebungsvariablen gesetzt und können nur dort geändert werden.",
       "stun_turn": "STUN/TURN für WebRTC",
       "description_stun_turn": "For full-resolution livestreaming we use the concept of WebRTC. One of the key capabilities is the ICE-candidate feature, which allows NAT traversal using the concepts of STUN/TURN.",
       "stun_server": "STUN Server",

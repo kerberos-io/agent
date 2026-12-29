@@ -141,6 +141,17 @@
       "fragmentedrecordings_description_duration": "Duration of a single fragment."
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "Agent wysyła podgląd na żywo do przekaźnika, gdzie oglądają go widzowie. Działa dla wielu widzów i za zaporą sieciową. Obsługiwane są tylko kamery H.264.",
+      "moq_enabled": "Włącz MoQ",
+      "moq_enabled_description": "Publikuj podgląd na żywo z tej kamery w przekaźniku.",
+      "moq_url": "Adres URL przekaźnika",
+      "moq_quality": "Jakość",
+      "moq_quality_both": "Wysoka i niska",
+      "moq_quality_high": "Tylko wysoka",
+      "moq_quality_low": "Tylko niska",
+      "moq_unavailable": "Ten agent działa w systemie 32-bitowym, który nie obsługuje MoQ.",
+      "env_managed": "Niektóre z tych ustawień są określone przez zmienne środowiskowe i można je zmienić tylko tam.",
       "stun_turn": "STUN/TURN for WebRTC",
       "description_stun_turn": "For full-resolution livestreaming we use the concept of WebRTC. One of the key capabilities is the ICE-candidate feature, which allows NAT traversal using the concepts of STUN/TURN.",
       "stun_server": "STUN server",

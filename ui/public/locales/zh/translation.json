@@ -141,6 +141,17 @@
       "fragmentedrecordings_description_duration": "单个片段的持续时间"
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "代理将实时画面发送到中继服务器，观看者在那里观看。它支持大量观看者，并可在防火墙后工作。仅支持 H.264 摄像头。",
+      "moq_enabled": "启用 MoQ",
+      "moq_enabled_description": "将此摄像头的实时画面发布到中继服务器。",
+      "moq_url": "中继服务器 URL",
+      "moq_quality": "画质",
+      "moq_quality_both": "高和低",
+      "moq_quality_high": "仅高",
+      "moq_quality_low": "仅低",
+      "moq_unavailable": "此代理运行在 32 位系统上，不支持 MoQ。",
+      "env_managed": "其中部分设置由环境变量指定，只能在那里更改。",
       "stun_turn": "WebRTC 的 STUN/TURN",
       "description_stun_turn": "对于全分辨率直播，我们使用 WebRTC 的概念。其中一个关键功能是 ICE 候选功能，它允许使用 STUN/TURN 的概念进行 NAT 遍历。",
       "stun_server": "STUN 服务",

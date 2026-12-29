@@ -612,6 +612,17 @@ func applyAgentEnvVars(configuration *models.Configuration, prefix string, apply
 				configuration.Config.TURNPassword = value
 				break
 
+			/* MoQ (Media over QUIC) settings for live-streaming (remote) */
+			case "AGENT_LIVE_MOQ_ENABLED":
+				configuration.Config.MoQEnabled = value
+				break
+			case "AGENT_LIVE_MOQ_URL":
+				configuration.Config.MoQURL = value
+				break
+			case "AGENT_LIVE_MOQ_QUALITY":
+				configuration.Config.MoQQuality = value
+				break
+
 			/* Cloud settings for persisting recordings */
 			case "AGENT_CLOUD":
 				configuration.Config.Cloud = value

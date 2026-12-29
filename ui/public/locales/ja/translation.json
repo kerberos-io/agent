@@ -141,6 +141,17 @@
       "fragmentedrecordings_description_duration": "1 つのフラグメントの持続時間。"
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "エージェントはライブ映像をリレーに送信し、視聴者はそこから視聴します。多数の視聴者に対応し、ファイアウォールの内側でも動作します。H.264 カメラのみ対応しています。",
+      "moq_enabled": "MoQ を有効にする",
+      "moq_enabled_description": "このカメラのライブ映像をリレーに配信します。",
+      "moq_url": "リレーの URL",
+      "moq_quality": "画質",
+      "moq_quality_both": "高画質と低画質",
+      "moq_quality_high": "高画質のみ",
+      "moq_quality_low": "低画質のみ",
+      "moq_unavailable": "このエージェントは 32 ビットシステムで動作しており、MoQ に対応していません。",
+      "env_managed": "一部の設定は環境変数で指定されており、そこでのみ変更できます。",
       "stun_turn": "WebRTCのSTUN/TURN",
       "description_stun_turn": "フル解像度のライブ ストリーミングには、WebRTC の概念を使用します。",
       "stun_server": "STUNサーバー",

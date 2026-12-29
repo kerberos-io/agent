@@ -142,6 +142,17 @@
       "verify_connection": "Verifieer Connectie"
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "De Agent stuurt zijn livebeeld naar een relay, waar kijkers het bekijken. Dat werkt voor veel kijkers en achter een firewall. Alleen H.264-camera's worden ondersteund.",
+      "moq_enabled": "MoQ inschakelen",
+      "moq_enabled_description": "Stuur het livebeeld van deze camera naar de relay.",
+      "moq_url": "Relay-URL",
+      "moq_quality": "Kwaliteit",
+      "moq_quality_both": "Hoog en laag",
+      "moq_quality_high": "Alleen hoog",
+      "moq_quality_low": "Alleen laag",
+      "moq_unavailable": "Deze Agent draait op een 32-bitsysteem, dat MoQ niet ondersteunt.",
+      "env_managed": "Sommige van deze instellingen zijn ingesteld met omgevingsvariabelen en kunnen alleen daar worden gewijzigd.",
       "stun_turn": "STUN/TURN voor WebRTC",
       "description_stun_turn": "Voor een hoge definitie live weergave, wordt WebRTC toegepast. Een van de vaardigheden is de toepassing van ICE-candidate, welke NAT traversal toelaat doormiddel van STUN/TURN.",
       "stun_server": "STUN server",

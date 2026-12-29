@@ -392,6 +392,9 @@ Notes:
 | `AGENT_TURN_URI`                            | When using WebRTC, you'll need to provide a TURN server.                                        | "turn:turn-fra1.kerberos.io:3478"|
 | `AGENT_TURN_USERNAME`                       | TURN username used for WebRTC.                                                                  | "username1"                    |
 | `AGENT_TURN_PASSWORD`                       | TURN password used for WebRTC.                                                                  | "password1"                    |
+| `AGENT_LIVE_MOQ_ENABLED`                    | Publish the live view over Media over QUIC (MoQ), see [Media over QUIC](#media-over-quic).      | "false"                        |
+| `AGENT_LIVE_MOQ_URL`                        | The MoQ relay to publish to.                                                                    | "https://relay.uug.ai/anon"    |
+| `AGENT_LIVE_MOQ_QUALITY`                    | Publish only the `high` or the `low` quality; both when empty.                                  | ""                             |
 | `AGENT_CLOUD`                               | Store recordings in Kerberos Hub (s3), Kerberos Vault (kstorage), Dropbox (dropbox), or AWS S3 and other S3-compatible storage (s3compatible). | "s3"                           |
 | `AGENT_HUB_ENCRYPTION`                      | Turning on/off encryption of traffic from your Kerberos Agent to Kerberos Hub.                  | "true"                         |
 | `AGENT_HUB_URI`                             | The Kerberos Hub API, defaults to our Kerberos Hub SAAS.                                        | "https://api.hub.domain.com"   |
@@ -822,6 +825,10 @@ uses Debian Trixie. The publisher is disabled unless explicitly enabled at runti
       -e AGENT_LIVE_MOQ_ENABLED=true \
       -e AGENT_LIVE_MOQ_URL=https://relay.uug.ai/anon \
       kerberos/agent
+
+The same settings are in the Agent's configuration as `moq_enabled`, `moq_url`
+and `moq_quality`, under Settings > Streaming in the UI. As with every other
+setting, an environment variable takes precedence over the stored value.
 
 `AGENT_LIVE_MOQ_BROADCAST_PREFIX` defaults to `devices`. MoQ viewers subscribe to
 a relay and never negotiate with the Agent, so every quality tier is published as

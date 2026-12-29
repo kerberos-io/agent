@@ -1057,6 +1057,15 @@ const docTemplate = `{
                 "min_free_space": {
                     "type": "integer"
                 },
+                "moq_enabled": {
+                    "type": "string"
+                },
+                "moq_quality": {
+                    "type": "string"
+                },
+                "moq_url": {
+                    "type": "string"
+                },
                 "mqtt_password": {
                     "type": "string"
                 },
