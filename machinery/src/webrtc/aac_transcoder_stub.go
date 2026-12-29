@@ -26,10 +26,9 @@ func AACTranscodingAvailable() bool {
 
 // AACTranscoder uses an ffmpeg subprocess to convert ADTS AAC to raw PCMU.
 type AACTranscoder struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	stdout    io.ReadCloser
-	stderrBuf bytes.Buffer
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	stdout io.ReadCloser
 
 	mu        sync.Mutex
 	outMu     sync.Mutex
@@ -52,6 +51,10 @@ func NewAACTranscoder() (*AACTranscoder, error) {
 		"-loglevel", "error",
 		"-fflags", "+nobuffer",
 		"-flags", "low_delay",
+		// ADTS headers describe the audio. Without these ffmpeg collects more
+		// than a second of it first, and stays that far behind the video.
+		"-probesize", "32",
+		"-analyzeduration", "0",
 		"-f", "aac",
 		"-i", "pipe:0",
 		"-vn",
@@ -80,9 +83,6 @@ func NewAACTranscoder() (*AACTranscoder, error) {
 		cmd:    cmd,
 		stdin:  stdin,
 		stdout: stdout,
-	}
-	if stderrBuf, ok := cmd.Stderr.(*bytes.Buffer); ok {
-		t.stderrBuf = *stderrBuf
 	}
 
 	go func() {
@@ -159,7 +159,7 @@ func (t *AACTranscoder) stderrString() string {
 	if stderrBuf, ok := t.cmd.Stderr.(*bytes.Buffer); ok {
 		return strings.TrimSpace(stderrBuf.String())
 	}
-	return strings.TrimSpace(t.stderrBuf.String())
+	return ""
 }
 
 // Close stops the ffmpeg subprocess.
@@ -182,7 +182,7 @@ func (t *AACTranscoder) Close() {
 
 		if t.cmd != nil {
 			_ = t.cmd.Process.Kill()
-			_, _ = t.cmd.Process.Wait()
+			_ = t.cmd.Wait() // also ends the copy of stderr read below
 			if stderr := t.stderrString(); stderr != "" {
 				log.Info("webrtc.aac_transcoder: ffmpeg stderr on close: " + stderr)
 			}
