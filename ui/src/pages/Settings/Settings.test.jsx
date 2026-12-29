@@ -377,3 +377,34 @@ describe('agent reducer region editing', () => {
     });
   });
 });
+
+describe('Settings from environment variables', () => {
+  const managed = (envManaged, path) => {
+    const settings = new Settings();
+    settings.props = { config: { config: {}, env_managed: envManaged } };
+    return settings.isEnvManaged(path);
+  };
+
+  it('locks the settings that environment variables set', () => {
+    const paths = { all: false, paths: ['moq_url'] };
+    expect(managed(paths, 'moq_url')).toBe(true);
+    expect(managed(paths, 'moq_enabled')).toBe(false);
+    expect(managed({ all: true, paths: [] }, 'moq_enabled')).toBe(true);
+    expect(managed(undefined, 'moq_enabled')).toBe(false);
+  });
+
+  it('finds the streaming section by its technologies', () => {
+    const settings = new Settings();
+    const sections = (search) =>
+      settings.getVisibleSections(
+        {},
+        {
+          selectedTab: 'all',
+          search,
+        }
+      );
+    expect(sections('moq').showStreamingSection).toBe(true);
+    expect(sections('turn').showStreamingSection).toBe(true);
+    expect(sections('dropbox').showStreamingSection).toBe(false);
+  });
+});

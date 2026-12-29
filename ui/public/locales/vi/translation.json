@@ -141,6 +141,17 @@
       "fragmentedrecordings_description_duration": "Thời lượng của một phân đoạn duy nhất."
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "Agent gửi hình ảnh trực tiếp đến một máy chủ chuyển tiếp, nơi người xem theo dõi. Cách này phù hợp với nhiều người xem và hoạt động sau tường lửa. Chỉ hỗ trợ camera H.264.",
+      "moq_enabled": "Bật MoQ",
+      "moq_enabled_description": "Phát hình ảnh trực tiếp của camera này lên máy chủ chuyển tiếp.",
+      "moq_url": "URL máy chủ chuyển tiếp",
+      "moq_quality": "Chất lượng",
+      "moq_quality_both": "Cao và thấp",
+      "moq_quality_high": "Chỉ cao",
+      "moq_quality_low": "Chỉ thấp",
+      "moq_unavailable": "Agent này chạy trên hệ thống 32-bit, không hỗ trợ MoQ.",
+      "env_managed": "Một số cài đặt này được đặt bằng biến môi trường và chỉ có thể thay đổi tại đó.",
       "stun_turn": "STUN/TURN cho WebRTC",
       "description_stun_turn": "Để phát trực tiếp độ phân giải đầy đủ, chúng tôi sử dụng khái niệm WebRTC. Một trong những tính năng chính là ICE-candidate, cho phép vượt qua NAT bằng STUN/TURN.",
       "stun_server": "Máy chủ STUN",

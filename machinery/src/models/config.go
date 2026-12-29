@@ -40,6 +40,9 @@ type Config struct {
 	TURNURI                 string       `json:"turnuri" bson:"turnuri"`
 	TURNUsername            string       `json:"turn_username" bson:"turn_username"`
 	TURNPassword            string       `json:"turn_password" bson:"turn_password"`
+	MoQEnabled              string       `json:"moq_enabled" bson:"moq_enabled"`   /*live view over Media over QUIC*/
+	MoQURL                  string       `json:"moq_url" bson:"moq_url"`           /*relay the Agent publishes to*/
+	MoQQuality              string       `json:"moq_quality" bson:"moq_quality"`   /*"high" or "low" for one tier, else both*/
 	HeartbeatURI            string       `json:"heartbeaturi" bson:"heartbeaturi"` /*obsolete*/
 	HubEncryption           string       `json:"hub_encryption" bson:"hub_encryption"`
 	HubURI                  string       `json:"hub_uri" bson:"hub_uri"`

@@ -141,6 +141,17 @@
       "fragmentedrecordings_description_duration": "एक टुकड़े की अवधि."
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "एजेंट अपना लाइव दृश्य एक रिले को भेजता है, और दर्शक उसे वहीं देखते हैं। यह कई दर्शकों के लिए और फ़ायरवॉल के पीछे काम करता है। केवल H.264 कैमरे समर्थित हैं।",
+      "moq_enabled": "MoQ सक्षम करें",
+      "moq_enabled_description": "इस कैमरे का लाइव दृश्य रिले पर प्रकाशित करें।",
+      "moq_url": "रिले URL",
+      "moq_quality": "गुणवत्ता",
+      "moq_quality_both": "उच्च और निम्न",
+      "moq_quality_high": "केवल उच्च",
+      "moq_quality_low": "केवल निम्न",
+      "moq_unavailable": "यह एजेंट 32-बिट सिस्टम पर चलता है, जो MoQ का समर्थन नहीं करता।",
+      "env_managed": "इनमें से कुछ सेटिंग्स एनवायरनमेंट वेरिएबल से सेट होती हैं और केवल वहीं बदली जा सकती हैं।",
       "stun_turn": "WebRTC के लिए STUN/TURN",
       "description_stun_turn": "पूर्ण-रिज़ॉल्यूशन लाइवस्ट्रीमिंग के लिए हम WebRTC की अवधारणा का उपयोग करते हैं। ",
       "stun_server": "STUN server",

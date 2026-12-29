@@ -9,6 +9,9 @@ import (
 	"github.com/kerberos-io/agent/machinery/src/packets"
 )
 
+// MoQAvailable tells whether this build can publish live view over MoQ.
+const MoQAvailable = false
+
 // StartLiveStreamMoQ is disabled in the standard Agent build.
 func StartLiveStreamMoQ(
 	_ context.Context,

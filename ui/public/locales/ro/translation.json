@@ -141,6 +141,17 @@
       "fragmentedrecordings_description_duration": "Durata unui singur fragment."
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "Agentul trimite imaginea live către un releu, unde o urmăresc spectatorii. Funcționează pentru mulți spectatori și în spatele unui firewall. Sunt acceptate doar camere H.264.",
+      "moq_enabled": "Activează MoQ",
+      "moq_enabled_description": "Publică imaginea live a acestei camere pe releu.",
+      "moq_url": "URL releu",
+      "moq_quality": "Calitate",
+      "moq_quality_both": "Înaltă și joasă",
+      "moq_quality_high": "Doar înaltă",
+      "moq_quality_low": "Doar joasă",
+      "moq_unavailable": "Acest agent rulează pe un sistem pe 32 de biți, care nu acceptă MoQ.",
+      "env_managed": "Unele dintre aceste setări sunt stabilite prin variabile de mediu și pot fi modificate doar acolo.",
       "stun_turn": "STUN/TURN pentru WebRTC",
       "description_stun_turn": "Pentru transmisii live la rezoluție completă folosim conceptul WebRTC. Una dintre capabilitățile cheie este funcționalitatea ICE-candidate, care permite traversarea NAT folosind conceptele STUN/TURN.",
       "stun_server": "Server STUN",

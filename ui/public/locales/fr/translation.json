@@ -140,6 +140,17 @@
       "fragmentedrecordings_description_duration": "Durée d'un seul fragment."
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "L'agent envoie sa vue en direct à un relais, où les spectateurs la regardent. Cela convient à de nombreux spectateurs et fonctionne derrière un pare-feu. Seules les caméras H.264 sont prises en charge.",
+      "moq_enabled": "Activer MoQ",
+      "moq_enabled_description": "Publier la vue en direct de cette caméra sur le relais.",
+      "moq_url": "URL du relais",
+      "moq_quality": "Qualité",
+      "moq_quality_both": "Haute et basse",
+      "moq_quality_high": "Haute uniquement",
+      "moq_quality_low": "Basse uniquement",
+      "moq_unavailable": "Cet agent fonctionne sur un système 32 bits, qui ne prend pas en charge MoQ.",
+      "env_managed": "Certains de ces paramètres sont définis par des variables d'environnement et ne peuvent être modifiés que là.",
       "stun_turn": "STUN/TURN pour WebRTC",
       "description_stun_turn": "Pour la diffusion continue en résolution intégrale nous utilisons le concept de WebRTC. Une des principales fonctionnalités est l'ICE-candidate, qui permet de traverser le NAT en utilisant les concepts de STUN/TURN.",
       "stun_server": "Serveur STUN",

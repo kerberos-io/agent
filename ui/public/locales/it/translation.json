@@ -141,6 +141,17 @@
       "fragmentedrecordings_description_duration": "Durata del singolo frammento."
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "L'agente invia la vista dal vivo a un relay, dove gli spettatori la guardano. Funziona con molti spettatori e dietro un firewall. Sono supportate solo telecamere H.264.",
+      "moq_enabled": "Attiva MoQ",
+      "moq_enabled_description": "Pubblica la vista dal vivo di questa telecamera sul relay.",
+      "moq_url": "URL del relay",
+      "moq_quality": "Qualità",
+      "moq_quality_both": "Alta e bassa",
+      "moq_quality_high": "Solo alta",
+      "moq_quality_low": "Solo bassa",
+      "moq_unavailable": "Questo agente funziona su un sistema a 32 bit, che non supporta MoQ.",
+      "env_managed": "Alcune di queste impostazioni sono definite da variabili d'ambiente e possono essere modificate solo lì.",
       "stun_turn": "STUN/TURN per WebRTC",
       "description_stun_turn": "Per lo streaming in diretta a massima risoluzione viene impiegato WebRTC. Una delle sue funzionalità chiave è la ICE-candidate, che consente di attraversare il NAT utilizzando i concetti di STUN/TURN.",
       "stun_server": "STUN server",

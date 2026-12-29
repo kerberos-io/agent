@@ -141,6 +141,17 @@
       "fragmentedrecordings_description_duration": "Duração de um único fragmento."
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "O agente envia a visualização ao vivo para um relay, onde os espectadores a veem. Funciona com muitos espectadores e atrás de um firewall. Apenas câmeras H.264 são suportadas.",
+      "moq_enabled": "Ativar MoQ",
+      "moq_enabled_description": "Publicar a visualização ao vivo desta câmera no relay.",
+      "moq_url": "URL do relay",
+      "moq_quality": "Qualidade",
+      "moq_quality_both": "Alta e baixa",
+      "moq_quality_high": "Apenas alta",
+      "moq_quality_low": "Apenas baixa",
+      "moq_unavailable": "Este agente é executado em um sistema de 32 bits, que não suporta MoQ.",
+      "env_managed": "Algumas destas configurações são definidas por variáveis de ambiente e só podem ser alteradas lá.",
       "stun_turn": "STUN/TURN para WebRTC",
       "description_stun_turn": "Para transmissão ao vivo de resolução total, usamos o conceito de WebRTC. Um dos principais recursos é o recurso ICE-candidate, que permite a travessia de NAT usando os conceitos de STUN/TURN.",
       "stun_server": "Servidor STUN",

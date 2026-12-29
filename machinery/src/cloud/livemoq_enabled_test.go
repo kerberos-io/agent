@@ -210,3 +210,27 @@ func TestNativeMoQClientCloseStopsActiveWriter(t *testing.T) {
 		t.Fatal("native MoQ server did not stop")
 	}
 }
+
+func TestLiveMoQSettings(t *testing.T) {
+	both := []string{models.StreamQualityHigh, models.StreamQualityLow}
+	tests := []struct {
+		name      string
+		config    models.Config
+		relayURL  string
+		qualities []string
+	}{
+		{"off by default", models.Config{}, defaultMoQRelayURL, nil},
+		{"off", models.Config{MoQEnabled: "false", MoQURL: "https://relay.example.com"}, "https://relay.example.com", nil},
+		{"on, with the defaults", models.Config{MoQEnabled: "true"}, defaultMoQRelayURL, both},
+		{"own relay, one tier", models.Config{MoQEnabled: "true", MoQURL: " https://relay.example.com ", MoQQuality: "Low"}, "https://relay.example.com", []string{models.StreamQualityLow}},
+		{"unknown quality", models.Config{MoQEnabled: "true", MoQQuality: "medium"}, defaultMoQRelayURL, both},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			relayURL, qualities := liveMoQSettings(test.config)
+			if relayURL != test.relayURL || !reflect.DeepEqual(qualities, test.qualities) {
+				t.Fatalf("liveMoQSettings() = %q, %v, want %q, %v", relayURL, qualities, test.relayURL, test.qualities)
+			}
+		})
+	}
+}

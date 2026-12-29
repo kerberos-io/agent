@@ -145,6 +145,17 @@
       "fragmentedrecordings_description_duration": "Längd på ett enskilt fragment."
     },
     "streaming": {
+      "moq": "Media over QUIC (MoQ)",
+      "description_moq": "Agenten skickar sin livebild till ett relä, där tittarna ser den. Det fungerar för många tittare och bakom en brandvägg. Endast H.264-kameror stöds.",
+      "moq_enabled": "Aktivera MoQ",
+      "moq_enabled_description": "Publicera kamerans livebild till reläet.",
+      "moq_url": "Reläets URL",
+      "moq_quality": "Kvalitet",
+      "moq_quality_both": "Hög och låg",
+      "moq_quality_high": "Endast hög",
+      "moq_quality_low": "Endast låg",
+      "moq_unavailable": "Den här agenten körs på ett 32-bitarssystem, som inte stöder MoQ.",
+      "env_managed": "Vissa av inställningarna anges med miljövariabler och kan bara ändras där.",
       "stun_turn": "STUN/TURN för WebRTC",
       "description_stun_turn": "För livestreaming i full upplösning använder vi WebRTC. En viktig funktion är ICE-kandidater, som möjliggör NAT-genomgång med hjälp av STUN/TURN.",
       "stun_server": "STUN-server",

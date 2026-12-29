@@ -1201,6 +1201,11 @@ func GetConfig(c *gin.Context, captureDevice *capture.Capture, configuration *mo
 		"custom":   configuration.CustomConfig,
 		"global":   configuration.GlobalConfig,
 		"snapshot": communication.Image,
+		// The settings that environment variables set again on every start:
+		// the UI shows them, but does not let them be changed.
+		"env_managed": configService.EnvManagedConfig(),
+		// 32-bit images are built without the MoQ publisher.
+		"moq_available": cloud.MoQAvailable,
 	})
 }
 
