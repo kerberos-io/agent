@@ -162,6 +162,10 @@ func Bootstrap(ctx context.Context, configDirectory string, configuration *model
 // shorter than the 30 seconds Kubernetes gives it.
 const stopTimeout = 25 * time.Second
 
+// bootstrapStopTimeout is the part of it for closing the recording. The camera
+// workers get 10 seconds to stop; the rest is left for the uploads.
+const bootstrapStopTimeout = 12 * time.Second
+
 // Run runs the Agent until ctx ends. It then closes the recording that is being
 // made and uploads what still waits.
 func Run(ctx context.Context, configDirectory string, configuration *models.Configuration, communication *models.Communication, captureDevice *capture.Capture) {
@@ -169,7 +173,11 @@ func Run(ctx context.Context, configDirectory string, configuration *models.Conf
 	defer cancel()
 	context.AfterFunc(ctx, func() { time.AfterFunc(stopTimeout, cancel) })
 
-	// Something that hangs may not hold up the stop.
+	// Something that hangs, such as connecting to an MQTT broker that cannot be
+	// reached, may not take the time of the uploads.
+	bootstrapContext, cancelBootstrap := context.WithCancel(stopContext)
+	defer cancelBootstrap()
+	context.AfterFunc(ctx, func() { time.AfterFunc(bootstrapStopTimeout, cancelBootstrap) })
 	bootstrapped := make(chan struct{})
 	go func() {
 		defer close(bootstrapped)
@@ -177,7 +185,7 @@ func Run(ctx context.Context, configDirectory string, configuration *models.Conf
 	}()
 	select {
 	case <-bootstrapped:
-	case <-stopContext.Done():
+	case <-bootstrapContext.Done():
 	}
 
 	left := cloud.UploadBeforeStop(stopContext, configDirectory, configuration)
