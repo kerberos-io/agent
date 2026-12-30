@@ -114,7 +114,9 @@ func Bootstrap(ctx context.Context, configDirectory string, configuration *model
 		// This will blocking until receiving a signal to be restarted, reconfigured, stopped, etc.
 		status := RunAgent(ctx, configDirectory, configuration, communication, mqttClient, uptimeStart, cameraSettings, captureDevice)
 
-		if status == runStatusParentCanceled {
+		// A worker that takes long, such as an upload, is no reason to give up on
+		// the other recordings when the process stops anyway.
+		if status == runStatusParentCanceled || ctx.Err() != nil {
 			log.WithFields(log.Fields{
 				"component": "agent",
 				"event":     "bootstrap_stopped",
@@ -153,6 +155,41 @@ func Bootstrap(ctx context.Context, configDirectory string, configuration *model
 			mqttClient = routers.ConfigureMQTT(configDirectory, configuration, communication)
 		}
 
+	}
+}
+
+// stopTimeout is how long an Agent takes at most to stop after SIGTERM. It is
+// shorter than the 30 seconds Kubernetes gives it.
+const stopTimeout = 25 * time.Second
+
+// Run runs the Agent until ctx ends. It then closes the recording that is being
+// made and uploads what still waits.
+func Run(ctx context.Context, configDirectory string, configuration *models.Configuration, communication *models.Communication, captureDevice *capture.Capture) {
+	stopContext, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	context.AfterFunc(ctx, func() { time.AfterFunc(stopTimeout, cancel) })
+
+	// Something that hangs may not hold up the stop.
+	bootstrapped := make(chan struct{})
+	go func() {
+		defer close(bootstrapped)
+		Bootstrap(ctx, configDirectory, configuration, communication, captureDevice)
+	}()
+	select {
+	case <-bootstrapped:
+	case <-stopContext.Done():
+	}
+
+	left := cloud.UploadBeforeStop(stopContext, configDirectory, configuration)
+	entry := log.WithFields(log.Fields{
+		"component":       "agent",
+		"event":           "agent_stopped",
+		"recordings_left": left,
+	})
+	if left > 0 {
+		entry.Warn("Agent stopped with recordings that are not uploaded")
+	} else {
+		entry.Info("Agent stopped")
 	}
 }
 

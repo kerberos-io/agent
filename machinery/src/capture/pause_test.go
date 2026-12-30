@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ type recorder struct {
 	state  *recordingstate.State
 	motion chan models.MotionDataPartial
 	issued int64
+	stop   func() // as when the Agent stops: the queue closes
 }
 
 func startRecorder(t *testing.T, continuous string) *recorder {
@@ -94,7 +96,7 @@ func startRecorder(t *testing.T, continuous string) *recorder {
 		defer close(done)
 		HandleRecordStream(queue, dir, configuration, communication, streamsOnly{}, nil, r.motion)
 	}()
-	t.Cleanup(func() {
+	r.stop = sync.OnceFunc(func() {
 		stop.Store(true)
 		<-sent
 		close(r.motion)
@@ -105,6 +107,7 @@ func startRecorder(t *testing.T, continuous string) *recorder {
 			t.Error("the recorder did not stop")
 		}
 	})
+	t.Cleanup(r.stop)
 	return r
 }
 

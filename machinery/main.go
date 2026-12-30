@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kerberos-io/agent/machinery/src/capture"
@@ -279,9 +281,9 @@ func main() {
 				}
 			}
 
-			// Create a cancelable context, which will be used to cancel and restart.
-			// This is used to restart the agent when the configuration is updated.
-			ctx, cancel := context.WithCancel(context.Background())
+			// SIGTERM ends this context: the Agent then closes its recording,
+			// uploads what still waits, and stops.
+			ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 			defer cancel()
 
 			// We create a capture object, this will contain all the streaming clients.
@@ -300,10 +302,18 @@ func main() {
 				"event":     "runtime_starting",
 				"port":      configuration.Port,
 			}).Info("Starting Agent runtime")
-			go components.Bootstrap(ctx, configDirectory, &configuration, &communication, &capture)
+			stopped := make(chan struct{}, 2)
+			go func() {
+				components.Run(ctx, configDirectory, &configuration, &communication, &capture)
+				stopped <- struct{}{}
+			}()
 
 			// Start the REST API.
-			routers.StartWebserver(configDirectory, &configuration, &communication, &capture)
+			go func() {
+				routers.StartWebserver(configDirectory, &configuration, &communication, &capture)
+				stopped <- struct{}{}
+			}()
+			<-stopped
 		}
 	default:
 		{
