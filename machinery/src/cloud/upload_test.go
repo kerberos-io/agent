@@ -57,6 +57,40 @@ func TestUploadBeforeStop(t *testing.T) {
 			t.Fatalf("%d left, %v", left, ctx.Err())
 		}
 	})
+	t.Run("tries a refused recording once, also when another is accepted", func(t *testing.T) {
+		const accepted = "1564859472_6-474162_oprit_577-283-727-375_1153_27.mp4"
+		var refusals atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Kerberos-Storage-FileName") == accepted {
+				accept(w, r)
+				return
+			}
+			refusals.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server.Close()
+		configuration := waitingForVault(t, server.URL)
+		for _, file := range []string{"data/recordings/" + accepted, "data/cloud/" + accepted} {
+			if err := os.WriteFile(file, []byte("recording"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if left := UploadBeforeStop(t.Context(), ".", configuration); left != 1 || refusals.Load() != 1 {
+			t.Fatalf("%d left, refused %d times", left, refusals.Load())
+		}
+	})
+	t.Run("does not wait between resumable attempts", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server.Close()
+		configuration := waitingForVault(t, server.URL)
+		t.Setenv("AGENT_DISABLE_RESUMABLE_UPLOAD", "false")
+		start := time.Now()
+		if left := UploadBeforeStop(t.Context(), ".", configuration); left != 1 || time.Since(start) > 2*time.Second {
+			t.Fatalf("%d left after %s", left, time.Since(start))
+		}
+	})
 	t.Run("gives up at the deadline", func(t *testing.T) {
 		release := make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))

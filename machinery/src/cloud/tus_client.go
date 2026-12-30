@@ -669,8 +669,12 @@ func removeTusResumeState(path string) {
 var tusBackoffBaseDelay = 500 * time.Millisecond
 
 // tusBackoff sleeps for an exponentially increasing duration (capped) between
-// resume attempts to avoid hammering a temporarily unavailable vault.
+// resume attempts to avoid hammering a temporarily unavailable vault. A stopping
+// Agent has no time for that: other recordings wait for their turn.
 func tusBackoff(attempt int) {
+	if stopping.Load() {
+		return
+	}
 	delay := tusBackoffBaseDelay * time.Duration(1<<uint(attempt))
 	if delay > 3*time.Second {
 		delay = 3 * time.Second

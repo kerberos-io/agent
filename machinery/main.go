@@ -238,7 +238,10 @@ func main() {
 						Error("Failed to start OpenTelemetry tracing")
 				} else {
 					defer func() {
-						if err := traceProvider.Shutdown(context.Background()); err != nil {
+						// Within what is left of the 30 seconds Kubernetes gives a stop.
+						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						defer cancel()
+						if err := traceProvider.Shutdown(ctx); err != nil {
 							log.WithError(err).WithField("component", "tracing").
 								Error("Failed to shut down OpenTelemetry tracing")
 						}

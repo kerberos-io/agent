@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kerberos-io/agent/machinery/src/models"
@@ -14,6 +15,9 @@ import (
 // uploading is held by whoever uploads the waiting recordings, so that one
 // recording is never uploaded twice at the same time.
 var uploading sync.Mutex
+
+// stopping is set while the Agent stops: a failed upload is then not waited for.
+var stopping atomic.Bool
 
 // uploadRecording uploads the recording of an upload marker to the configured
 // storage. The marker is removed when it is uploaded, or when there is no
@@ -58,6 +62,8 @@ func UploadBeforeStop(ctx context.Context, configDirectory string, configuration
 	if configuration.Config.Offline == "true" {
 		return 0
 	}
+	stopping.Store(true)
+	defer stopping.Store(false)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -79,25 +85,29 @@ func UploadBeforeStop(ctx context.Context, configDirectory string, configuration
 	return len(left)
 }
 
-// uploadWaiting tries every waiting recording, and starts over as long as that
-// uploads something: a storage that refuses them all does not hold up the stop.
+// uploadWaiting tries every waiting recording once, also those that are added
+// meanwhile: a storage that refuses them does not hold up the stop.
 func uploadWaiting(ctx context.Context, configDirectory string, configuration *models.Configuration) {
 	config := configuration.Config
-	for progress := true; progress; {
-		progress = false
+	tried := map[string]bool{}
+	for found := true; found; {
+		found = false
 		files, _ := utils.ReadDirectory(configDirectory + "/data/cloud/")
 		for _, file := range files {
+			if tried[file.Name()] {
+				continue
+			}
 			if ctx.Err() != nil || (config.Cloud == "s3" || config.Cloud == "kerberoshub") && hubUploadPause.Remaining() > 0 {
 				return
 			}
-			uploaded, _, err := uploadRecording(configDirectory, configuration, config, file.Name())
+			tried[file.Name()], found = true, true
+			_, _, err := uploadRecording(configDirectory, configuration, config, file.Name())
 			if err != nil {
 				log.WithError(err).WithFields(log.Fields{
 					"component": "upload",
 					"event":     "upload_before_stop_failed",
 				}).Warn("Could not upload a recording before stopping")
 			}
-			progress = progress || uploaded
 		}
 	}
 }
