@@ -75,6 +75,13 @@ func recordingUploadMetadata(name string, config models.Config, timestamp int64,
 // queueRecordingForUpload creates the marker consumed by the upload worker and
 // stores metadata captured from the finalized recording.
 func queueRecordingForUpload(configDirectory string, metadata models.RecordingUploadMetadata) {
+	// Nothing was written, for example because the disk is full. A marker without
+	// a recording would be tried again forever.
+	if _, err := utils.ResolveRecordingPath(filepath.Join(configDirectory, "data", "recordings"), metadata.FileName); os.IsNotExist(err) {
+		log.Warn("capture.main.queueRecordingForUpload(): no recording to upload for " + metadata.FileName)
+		return
+	}
+
 	payload, err := json.Marshal(metadata)
 	if err != nil {
 		log.Error("capture.main.queueRecordingForUpload(): " + err.Error())

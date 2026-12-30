@@ -91,6 +91,10 @@ type MP4 struct {
 	LastKeyframeRawPTS      uint64            // Raw PTS of the most recently seen keyframe (across fragments)
 	LastKeyframeGapMs       uint64            // Interval (ms) between the two most recent keyframes (diagnostic only)
 	MinKeyframeGapMs        uint64            // Smallest keyframe interval (ms) seen so far; the camera's tightest cadence and the reference for seam detection
+	writtenSize             int64             // Bytes of whole segments in the file, the reserved space at the start included
+	writtenSamples          int               // Video samples in those segments
+	writtenAudioDuration    uint64            // Audio duration in those segments
+	writeErr                error             // First failed write: the recording ends at the last whole segment
 	gopBuffer               []bufferedSample  // Current, not-yet-committed GOP (video frames + interleaved audio), held so a loop-seam GOP can be dropped before it reaches the file
 }
 
@@ -145,6 +149,7 @@ func NewMP4(fileName string, spsNALUs [][]byte, ppsNALUs [][]byte, vpsNALUs [][]
 		FileName:    fileName,
 		StartTime:   uint64(time.Now().Unix()),
 		FreeBoxSize: int64(freeBoxSize) + 8, // payload + 8 byte box header
+		writtenSize: int64(freeBoxSize) + 8,
 		FileWriter:  ofd,
 		Writer:      bufferedWriter,
 		SPSNALUs:    spsNALUs,
@@ -562,19 +567,11 @@ func (mp4 *MP4) commitSampleToTrack(trackID uint32, isKeyframe bool, data []byte
 					"total_keyframes_written":  mp4.TotalKeyframesWritten,
 				}).Debug("Flushing MP4 segment")
 
-				mp4.MoofBoxes = mp4.MoofBoxes + 1
-				mp4.MoofBoxSizes = append(mp4.MoofBoxSizes, int64(mp4.Segment.Size()))
 				// Track the segment's duration and base decode time for sidx.
 				// Use accumulated VideoTotalDuration which matches the tfdt values
 				// in the trun boxes, NOT raw PTS from the camera.
-				segDuration := mp4.VideoTotalDuration - mp4.FragmentStartDTS
-				mp4.SegmentDurations = append(mp4.SegmentDurations, segDuration)
-				mp4.SegmentBaseDecTimes = append(mp4.SegmentBaseDecTimes, mp4.FragmentStartDTS)
-				err := mp4.Segment.Encode(mp4.Writer)
-				if err != nil {
-					log.Error("mp4.AddSampleToTrack(): error encoding segment: " + err.Error())
-				}
-				// The segment is in the file now. Do not keep a reference to it, or
+				mp4.writeSegment(mp4.VideoTotalDuration - mp4.FragmentStartDTS)
+				// writeSegment is done with the segment. Do not keep a reference to it, or
 				// the whole recording stays in memory until it is closed.
 			}
 
@@ -699,6 +696,53 @@ func (mp4 *MP4) commitSampleToTrack(trackID uint32, isKeyframe bool, data []byte
 	return nil
 }
 
+// writeSegment writes the current segment to the file. A segment that does not
+// fit, for example on a full disk, ends the recording at the one before it:
+// half a segment, or a later one after a gap, would damage the file.
+func (mp4 *MP4) writeSegment(duration uint64) {
+	if mp4.writeErr != nil {
+		return
+	}
+	size := int64(mp4.Segment.Size())
+	err := mp4.Segment.Encode(mp4.Writer)
+	if err == nil {
+		// Only what reached the file counts, not what is still in the buffer.
+		err = mp4.Writer.Flush()
+	}
+	if err != nil {
+		mp4.writeErr = err
+		log.Error("mp4.writeSegment(): recording ends early, could not write segment: " + err.Error())
+		return
+	}
+	mp4.writtenSize += size
+	mp4.writtenSamples = mp4.SampleCount
+	mp4.writtenAudioDuration = mp4.AudioTotalDuration
+	mp4.MoofBoxes++
+	mp4.MoofBoxSizes = append(mp4.MoofBoxSizes, size)
+	mp4.SegmentDurations = append(mp4.SegmentDurations, duration)
+	mp4.SegmentBaseDecTimes = append(mp4.SegmentBaseDecTimes, mp4.FragmentStartDTS)
+}
+
+// keepWrittenSegments cuts the file and its totals back to the segments that
+// were written whole, so the length in the header is what is in the file.
+func (mp4 *MP4) keepWrittenSegments() {
+	if err := mp4.FileWriter.Truncate(mp4.writtenSize); err != nil {
+		log.Error("mp4.keepWrittenSegments(): could not remove the incomplete segment: " + err.Error())
+	}
+	mp4.Writer.Reset(mp4.FileWriter)
+	mp4.VideoTotalDuration = 0
+	for _, duration := range mp4.SegmentDurations {
+		mp4.VideoTotalDuration += duration
+	}
+	mp4.AudioTotalDuration = mp4.writtenAudioDuration
+	mp4.SampleCount = mp4.writtenSamples
+	log.WithFields(log.Fields{
+		"component":   "video/mp4",
+		"duration_ms": mp4.VideoTotalDuration,
+		"event":       "recording_cut_short",
+	}).Warn("MP4 recording is shorter than recorded: storage is full")
+}
+
 func (mp4 *MP4) Close(config *models.Config) {
 
 	// Commit the final buffered GOP held back for seam detection. The last GOP of
@@ -755,19 +799,22 @@ func (mp4 *MP4) Close(config *models.Config) {
 	if mp4.Segment != nil {
 		// Track the last segment's size, duration and base decode time.
 		// Use accumulated VideoTotalDuration which matches tfdt values.
-		mp4.MoofBoxes = mp4.MoofBoxes + 1
-		mp4.MoofBoxSizes = append(mp4.MoofBoxSizes, int64(mp4.Segment.Size()))
 		lastSegDuration := mp4.VideoTotalDuration - mp4.FragmentStartDTS
 		if lastSegDuration == 0 {
 			lastSegDuration = mp4.LastVideoSampleDTS
 		}
-		mp4.SegmentDurations = append(mp4.SegmentDurations, lastSegDuration)
-		mp4.SegmentBaseDecTimes = append(mp4.SegmentBaseDecTimes, mp4.FragmentStartDTS)
+		mp4.writeSegment(lastSegDuration)
+	}
 
-		err := mp4.Segment.Encode(mp4.Writer)
-		if err != nil {
-			log.Error("mp4.Close(): error encoding last segment: " + err.Error())
+	if mp4.writeErr != nil {
+		if len(mp4.SegmentDurations) == 0 {
+			log.Error("mp4.Close(): nothing could be written, removing the MP4 file: " + mp4.writeErr.Error())
+			mp4.VideoTotalDuration, mp4.AudioTotalDuration, mp4.SampleCount = 0, 0, 0
+			_ = mp4.FileWriter.Close()
+			_ = os.Remove(mp4.FileName)
+			return
 		}
+		mp4.keepWrittenSegments()
 	}
 
 	mp4.Writer.Flush()

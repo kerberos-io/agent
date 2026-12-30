@@ -44,6 +44,7 @@ func TestQueueRecordingForUploadStoresFinalizedMetadata(t *testing.T) {
 	mp4Video := &video.MP4{VideoTotalDuration: 20452, SampleCount: 613}
 	config := models.Config{Key: "device-key", Name: "camera-name"}
 	metadata := recordingUploadMetadata("1785934709414-device-key.mp4", config, 1785934709414, mp4Video, true, "1-2-3-4", 57)
+	writeTestRecording(t, configDirectory, metadata.FileName)
 	queueRecordingForUpload(configDirectory, metadata)
 
 	got, err := os.ReadFile(filepath.Join(configDirectory, "data", "cloud", "1785934709414-device-key.metadata"))
@@ -76,6 +77,7 @@ func TestQueueRecordingForUploadKeepsUnknownFPSCompatible(t *testing.T) {
 			if fps >= 1 && fps <= 240 && !math.IsNaN(fps) && !math.IsInf(fps, 0) {
 				metadata.FPS = fps
 			}
+			writeTestRecording(t, configDirectory, metadata.FileName)
 			queueRecordingForUpload(configDirectory, metadata)
 
 			got, err := os.ReadFile(filepath.Join(configDirectory, "data", "cloud", "recording.metadata"))
@@ -86,5 +88,30 @@ func TestQueueRecordingForUploadKeepsUnknownFPSCompatible(t *testing.T) {
 				t.Fatalf("upload marker = %q, want metadata without FPS", got)
 			}
 		})
+	}
+}
+
+func writeTestRecording(t *testing.T, configDirectory, name string) {
+	t.Helper()
+	directory := filepath.Join(configDirectory, "data", "recordings")
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, name), []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A recording that could not be written has no file: its marker would be tried
+// again forever.
+func TestQueueRecordingForUploadSkipsMissingRecording(t *testing.T) {
+	configDirectory := t.TempDir()
+	cloudDirectory := filepath.Join(configDirectory, "data", "cloud")
+	if err := os.MkdirAll(cloudDirectory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	queueRecordingForUpload(configDirectory, models.RecordingUploadMetadata{FileName: "1785934709414-device-key.mp4"})
+	if entries, err := os.ReadDir(cloudDirectory); err != nil || len(entries) != 0 {
+		t.Fatalf("upload queue = %v, %v", entries, err)
 	}
 }
