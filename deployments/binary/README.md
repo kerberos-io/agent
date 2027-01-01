@@ -7,6 +7,8 @@ Kerberos Agents are now also shipped as static binaries. Within the Docker image
 - `mp4fragment`: a binary to transform MP4s to Fragmented MP4s.
 - `www`: the Kerberos Agent ui (compiled React app).
 
+The binary is linked against the FFmpeg 9.1 shared libraries (`libavcodec.so.63` and `libavutil.so.61`), the same version as in the Docker image. Install those on the host before you run it.
+
 You can run the binary as following on port `8080`:
 
     main -action=run -port=80

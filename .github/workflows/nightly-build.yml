@@ -9,7 +9,7 @@ on:
 
 jobs:
   # Build one image per architecture. Only architectures we also ship in
-  # releases (amd64 + arm64): the golang/debian trixie base images don't
+  # releases (amd64 + arm64): the Wolfi base image doesn't
   # provide arm/v6, which made every nightly fail since February.
   nightly-build:
     # Nightlies always build the latest master: schedules run on the default
