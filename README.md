@@ -809,7 +809,7 @@ Remember the build step of the `web` part, during build time we move the build d
 
 ## Building for Docker
 
-Inside the root of this `agent` repository, you will find a `Dockerfile`. This file contains the instructions for building and shipping a **Kerberos Agent**. It uses Debian Trixie to support the native dependencies used by the Agent, including Media over QUIC.
+Inside the root of this `agent` repository, you will find a `Dockerfile`. This file contains the instructions for building and shipping a **Kerberos Agent**. It uses Wolfi with FFmpeg 9.1 to support the native dependencies used by the Agent, including Media over QUIC.
 
 By running the `docker build` command, you will create the Kerberos Agent Docker image. After building you can simply run the image as a Docker container.
 
@@ -819,7 +819,7 @@ By running the `docker build` command, you will create the Kerberos Agent Docker
 
 The standard AMD64 and ARM64 images include the optional MoQ publisher. Its Rust
 FFI archive requires CGO and glibc 2.38 or newer, which is why the standard image
-uses Debian Trixie. The publisher is disabled unless explicitly enabled at runtime:
+uses Wolfi (glibc 2.44). The publisher is disabled unless explicitly enabled at runtime:
 
     docker run --rm -p 80:80 \
       -e AGENT_LIVE_MOQ_ENABLED=true \

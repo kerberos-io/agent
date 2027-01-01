@@ -1,8 +1,14 @@
 
-ARG GO_IMAGE=golang:1.26-trixie
-ARG RUNTIME_IMAGE=debian:trixie-slim
+ARG GO_IMAGE=golang:1.26.12-bookworm
+# Build and runtime share the same Wolfi base: it is glibc based, its packages
+# are patched continuously, and the machinery links against the FFmpeg libraries
+# of the runtime image, so both stages need the same FFmpeg version. The digest
+# pins the base; `apk upgrade` takes the newer fixes.
+ARG RUNTIME_IMAGE=cgr.dev/chainguard/wolfi-base:latest@sha256:b21adfae7b9dbb0d111b082ad484b38ec007d86b3bdc5b67b2bdeafbeebb82d1
 ARG VERSION=0.0.0
-FROM ${GO_IMAGE} AS build-machinery
+FROM ${GO_IMAGE} AS go
+
+FROM ${RUNTIME_IMAGE} AS build-machinery
 LABEL AUTHOR=uug.ai
 
 # Re-declare VERSION inside this stage so the value passed via
@@ -19,11 +25,9 @@ ENV GOSUMDB=off
 ##########################################
 # Installing some additional dependencies.
 
-RUN apt-get update && apt-get install -y --fix-missing --no-install-recommends \
-	git build-essential cmake pkg-config unzip libgtk2.0-dev \
-	curl ca-certificates libavcodec-dev libavutil-dev libcurl4-openssl-dev \
-	libssl-dev libjpeg62-turbo-dev libswscale-dev && \
-	rm -rf /var/lib/apt/lists/*
+COPY --from=go /usr/local/go /usr/local/go
+RUN apk upgrade --no-cache && apk add --no-cache \
+	build-base git pkgconf ca-certificates-bundle libatomic 'ffmpeg-9.1-dev>=9.1-r1'
 
 ##############################################################################
 # Copy dependency metadata first so module downloads can be cached separately.
@@ -99,11 +103,15 @@ FROM ${RUNTIME_IMAGE}
 ############################
 # Protect by non-root user.
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-	ca-certificates curl ffmpeg libatomic1 libcap2-bin libstdc++6 && \
-	rm -rf /var/lib/apt/lists/* && \
-	groupadd --system kerberosio && \
-	useradd --system --gid kerberosio --groups video --create-home agent && \
+# The agent user keeps the ids 999:999 and the video group 44, so existing
+# volumes with configuration and recordings stay writable.
+
+RUN apk upgrade --no-cache && \
+	apk add --no-cache ca-certificates-bundle curl 'ffmpeg-9.1>=9.1-r1' libatomic libcap-utils libstdc++ && \
+	sed -i 's/^video:x:[0-9]*:/video:x:44:/' /etc/group && grep -q '^video:x:44:' /etc/group && \
+	addgroup -S -g 999 kerberosio && \
+	adduser -S -D -u 999 -G kerberosio -h /home/agent -s /bin/sh agent && \
+	addgroup agent video && \
 	chmod 0755 /home/agent
 
 #################################
