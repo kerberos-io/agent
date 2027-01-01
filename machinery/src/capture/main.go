@@ -346,6 +346,26 @@ func pausedTrigger(state *recordingstate.State, motion models.MotionDataPartial)
 	return state.Paused() || (motion.QueuedAt != 0 && motion.QueuedAt < state.ResumedAt())
 }
 
+// closeContinuousMP4 finishes the file of a continuous recording, with the
+// camera's parameter sets when the stream did not carry them.
+func closeContinuousMP4(mp4Video *video.MP4, videoCodec string, configuration *models.Configuration, config *models.Config) {
+	camera := configuration.Config.Capture.IPCamera
+	if len(mp4Video.SPSNALUs) == 0 && len(camera.SPSNALUs) > 0 {
+		mp4Video.SPSNALUs = camera.SPSNALUs
+	}
+	if len(mp4Video.PPSNALUs) == 0 && len(camera.PPSNALUs) > 0 {
+		mp4Video.PPSNALUs = camera.PPSNALUs
+	}
+	if len(mp4Video.VPSNALUs) == 0 && len(camera.VPSNALUs) > 0 {
+		mp4Video.VPSNALUs = camera.VPSNALUs
+	}
+	if (videoCodec == "H264" && (len(mp4Video.SPSNALUs) == 0 || len(mp4Video.PPSNALUs) == 0)) ||
+		(videoCodec == "H265" && (len(mp4Video.VPSNALUs) == 0 || len(mp4Video.SPSNALUs) == 0 || len(mp4Video.PPSNALUs) == 0)) {
+		log.Warn("capture.main.HandleRecordStream(continuous): closing MP4 without full parameter sets, moov may be incomplete")
+	}
+	mp4Video.Close(config)
+}
+
 func HandleRecordStream(queue *packets.Queue, configDirectory string, configuration *models.Configuration, communication *models.Communication, rtspClient RTSPClient, mqttClient mqtt.Client, motionEvents <-chan models.MotionDataPartial) {
 
 	config := configuration.Config
@@ -441,21 +461,7 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 					// Write the last packet before closing the recording.
 					writeSampleToMP4(mp4Video, videoTrack, audioTrack, pkt)
 
-					// Close mp4
-					if len(mp4Video.SPSNALUs) == 0 && len(configuration.Config.Capture.IPCamera.SPSNALUs) > 0 {
-						mp4Video.SPSNALUs = configuration.Config.Capture.IPCamera.SPSNALUs
-					}
-					if len(mp4Video.PPSNALUs) == 0 && len(configuration.Config.Capture.IPCamera.PPSNALUs) > 0 {
-						mp4Video.PPSNALUs = configuration.Config.Capture.IPCamera.PPSNALUs
-					}
-					if len(mp4Video.VPSNALUs) == 0 && len(configuration.Config.Capture.IPCamera.VPSNALUs) > 0 {
-						mp4Video.VPSNALUs = configuration.Config.Capture.IPCamera.VPSNALUs
-					}
-					if (videoCodec == "H264" && (len(mp4Video.SPSNALUs) == 0 || len(mp4Video.PPSNALUs) == 0)) ||
-						(videoCodec == "H265" && (len(mp4Video.VPSNALUs) == 0 || len(mp4Video.SPSNALUs) == 0 || len(mp4Video.PPSNALUs) == 0)) {
-						log.Warn("capture.main.HandleRecordStream(continuous): closing MP4 without full parameter sets, moov may be incomplete")
-					}
-					mp4Video.Close(&config)
+					closeContinuousMP4(mp4Video, videoCodec, configuration, &config)
 					log.Info("capture.main.HandleRecordStream(continuous): recording finished: file save: " + name)
 
 					// Cleanup muxer
@@ -570,6 +576,8 @@ func HandleRecordStream(queue *packets.Queue, configDirectory string, configurat
 			if cursorError != nil {
 				if recordingStatus == "started" {
 
+					// Until it is closed the file has no index, and cannot be played.
+					closeContinuousMP4(mp4Video, videoCodec, configuration, &config)
 					log.Info("capture.main.HandleRecordStream(continuous): Recording finished: file save: " + name)
 
 					// Cleanup muxer

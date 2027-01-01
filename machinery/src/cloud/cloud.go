@@ -47,6 +47,8 @@ func PendingUpload(configDirectory string) {
 func HandleUpload(configDirectory string, configuration *models.Configuration, communication *models.Communication) {
 
 	log.Debug("HandleUpload: started")
+	uploading.Lock()
+	defer uploading.Unlock()
 
 	config := configuration.Config
 	watchDirectory := configDirectory + "/data/cloud/"
@@ -95,61 +97,10 @@ func HandleUpload(configDirectory string, configuration *models.Configuration, c
 					default:
 					}
 
-					markerFileName := f.Name()
-					fileName := models.RecordingFileNameFromUploadMarker(markerFileName)
-					uploaded := false
-					configured := false
-					err = nil
-					if config.Cloud == "s3" || config.Cloud == "kerberoshub" {
-						uploaded, configured, err = UploadKerberosHub(configuration, fileName)
-					} else if config.Cloud == "kstorage" || config.Cloud == "kerberosvault" {
-						uploaded, configured, err = UploadKerberosVault(configuration, fileName)
-					} else if config.Cloud == "dropbox" {
-						uploaded, configured, err = UploadDropbox(configuration, fileName)
-					} else if config.Cloud == "gdrive" {
-						// Todo: implement gdrive upload
-					} else if config.Cloud == "onedrive" {
-						// Todo: implement onedrive upload
-					} else if config.Cloud == "s3compatible" {
-						uploaded, configured, err = UploadS3Compatible(configuration, fileName)
-					} else if config.Cloud == "webdav" {
-						// Todo: implement webdav upload
-					} else if config.Cloud == "ftp" {
-						// Todo: implement ftp upload
-					} else if config.Cloud == "sftp" {
-						// Todo: implement sftp upload
-					} else if config.Cloud == "aws" {
-						// Todo: need to be updated, was previously used for hub.
-						uploaded, configured, err = UploadS3(configuration, fileName)
-					} else if config.Cloud == "azure" {
-						// Todo: implement azure upload
-					} else if config.Cloud == "google" {
-						// Todo: implement google upload
-					}
-					// And so on... (have a look here -> https://github.com/kerberos-io/agent/issues/95)
-
-					// Check if the file is uploaded, if so, remove it.
+					uploaded, configured, err := uploadRecording(configDirectory, configuration, config, f.Name())
 					if uploaded {
 						delay = 500 * time.Millisecond // reset
-						err := os.Remove(watchDirectory + markerFileName)
-						if err != nil {
-							log.Error("HandleUpload: " + err.Error())
-						}
-
-						// Check if we need to remove the original recording
-						// removeAfterUpload is set to false by default
-						if config.RemoveAfterUpload != "false" {
-							err := utils.RemoveRecording(configDirectory+"/data/recordings", fileName)
-							if err != nil {
-								log.Error("HandleUpload: " + err.Error())
-							}
-						}
-					} else if !configured {
-						err := os.Remove(watchDirectory + markerFileName)
-						if err != nil {
-							log.Error("HandleUpload: " + err.Error())
-						}
-					} else {
+					} else if configured {
 						delay = 5 * time.Second // slow down
 						if err != nil {
 							log.Error("HandleUpload: " + err.Error())

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/kerberos-io/agent/machinery/src/capture"
@@ -236,7 +238,10 @@ func main() {
 						Error("Failed to start OpenTelemetry tracing")
 				} else {
 					defer func() {
-						if err := traceProvider.Shutdown(context.Background()); err != nil {
+						// Within what is left of the 30 seconds Kubernetes gives a stop.
+						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+						defer cancel()
+						if err := traceProvider.Shutdown(ctx); err != nil {
 							log.WithError(err).WithField("component", "tracing").
 								Error("Failed to shut down OpenTelemetry tracing")
 						}
@@ -279,9 +284,9 @@ func main() {
 				}
 			}
 
-			// Create a cancelable context, which will be used to cancel and restart.
-			// This is used to restart the agent when the configuration is updated.
-			ctx, cancel := context.WithCancel(context.Background())
+			// SIGTERM ends this context: the Agent then closes its recording,
+			// uploads what still waits, and stops.
+			ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 			defer cancel()
 
 			// We create a capture object, this will contain all the streaming clients.
@@ -300,10 +305,18 @@ func main() {
 				"event":     "runtime_starting",
 				"port":      configuration.Port,
 			}).Info("Starting Agent runtime")
-			go components.Bootstrap(ctx, configDirectory, &configuration, &communication, &capture)
+			stopped := make(chan struct{}, 2)
+			go func() {
+				components.Run(ctx, configDirectory, &configuration, &communication, &capture)
+				stopped <- struct{}{}
+			}()
 
 			// Start the REST API.
-			routers.StartWebserver(configDirectory, &configuration, &communication, &capture)
+			go func() {
+				routers.StartWebserver(configDirectory, &configuration, &communication, &capture)
+				stopped <- struct{}{}
+			}()
+			<-stopped
 		}
 	default:
 		{
